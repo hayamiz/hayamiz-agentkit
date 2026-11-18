@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<!--
+  refine-loop conclusion template. The writer copies this file, replaces every
+  {{...}} placeholder and every instruction comment, and keeps the CSS as is.
+  - Set lang to the brief's language (e.g. ja, en).
+  - The file must stay self-contained: no scripts, no external stylesheets,
+    fonts, images, or any other remote resource. Relative <a href> links to
+    session files (rounds/r03/synthesis.md, materials/papers/index.md) are fine.
+  - Every claim carries one label badge:
+      <span class="label fact">FACT</span>
+      <span class="label inference">INFERENCE</span>
+      <span class="label assumption">ASSUMPTION</span>
+    Badge text may be translated; the class names may not.
+  - Citations: <a class="cite" href="rounds/r03/synthesis.md">R3</a>,
+    <a class="cite" href="materials/papers/index.md">P2</a>.
+  - Remove the "Appendix" section's placeholder rows and use the preset's
+    appendix (option portfolio, concept map, hypothesis table, or ADR).
+-->
+<html lang="{{lang}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{title}}</title>
+<style>
+  :root {
+    --ink: #1d2327;
+    --muted: #5b6770;
+    --rule: #d5dadd;
+    --paper: #ffffff;
+    --panel: #f5f6f7;
+    --accent: #2f5d7c;
+    --fact: #1f6f43;
+    --fact-bg: #e6f2ea;
+    --inference: #2f5d7c;
+    --inference-bg: #e4edf4;
+    --assumption: #8a5a00;
+    --assumption-bg: #f8eed8;
+  }
+  * { box-sizing: border-box; }
+  html { font-size: 16px; }
+  body {
+    margin: 0;
+    background: var(--paper);
+    color: var(--ink);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Hiragino Sans",
+      "Noto Sans CJK JP", "Noto Sans", "Helvetica Neue", Arial, sans-serif;
+    line-height: 1.65;
+  }
+  main { max-width: 52rem; margin: 0 auto; padding: 2.5rem 1.5rem 4rem; }
+  header.doc { border-bottom: 2px solid var(--ink); padding-bottom: 1rem; margin-bottom: 2rem; }
+  header.doc h1 { font-size: 1.9rem; line-height: 1.25; margin: 0 0 0.5rem; }
+  header.doc .meta { color: var(--muted); font-size: 0.9rem; margin: 0; }
+  nav.toc { background: var(--panel); border: 1px solid var(--rule); padding: 0.75rem 1.25rem; margin-bottom: 2rem; }
+  nav.toc ol { margin: 0; padding-left: 1.25rem; columns: 2; column-gap: 2rem; }
+  nav.toc a { color: var(--accent); text-decoration: none; }
+  section { margin: 0 0 2.25rem; }
+  h2 { font-size: 1.3rem; border-bottom: 1px solid var(--rule); padding-bottom: 0.3rem; margin: 0 0 0.9rem; }
+  h3 { font-size: 1.05rem; margin: 1.25rem 0 0.5rem; }
+  p, li { margin: 0 0 0.6rem; }
+  a { color: var(--accent); }
+  .tldr { background: var(--panel); border-left: 4px solid var(--accent); padding: 1rem 1.25rem; }
+  .tldr p:last-child { margin-bottom: 0; }
+  .recommendation { border: 1px solid var(--ink); padding: 1rem 1.25rem; }
+  .label {
+    display: inline-block;
+    font-size: 0.68rem;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    line-height: 1;
+    padding: 0.22rem 0.4rem;
+    margin-right: 0.35rem;
+    border-radius: 3px;
+    border: 1px solid currentColor;
+    vertical-align: 0.12em;
+    white-space: nowrap;
+  }
+  .label.fact { color: var(--fact); background: var(--fact-bg); }
+  .label.inference { color: var(--inference); background: var(--inference-bg); }
+  .label.assumption { color: var(--assumption); background: var(--assumption-bg); }
+  .cite { font-size: 0.8rem; font-weight: 600; text-decoration: none; white-space: nowrap; }
+  .cite::before { content: "["; }
+  .cite::after { content: "]"; }
+  .minority { border-left: 3px solid var(--assumption); padding-left: 1rem; }
+  table { border-collapse: collapse; width: 100%; margin: 0.5rem 0 1rem; font-size: 0.92rem; }
+  th, td { border: 1px solid var(--rule); padding: 0.45rem 0.6rem; text-align: left; vertical-align: top; }
+  th { background: var(--panel); }
+  .table-wrap { overflow-x: auto; }
+  dl.glossary dt { font-weight: 700; margin-top: 0.6rem; }
+  dl.glossary dd { margin: 0 0 0.4rem 1.25rem; }
+  footer.doc { border-top: 1px solid var(--rule); color: var(--muted); font-size: 0.85rem; padding-top: 1rem; }
+  @media print {
+    html { font-size: 11pt; }
+    main { max-width: none; padding: 0; }
+    nav.toc { display: none; }
+    a { color: var(--ink); text-decoration: none; }
+    .label { border-width: 1px; }
+    section, table, .recommendation, .tldr { break-inside: avoid; }
+    h2, h3 { break-after: avoid; }
+    th { background: none; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <header class="doc">
+    <h1>{{title}}</h1>
+    <p class="meta">{{date}} · {{session-dir}} · {{rounds-run}} · {{stop-reason}}</p>
+  </header>
+
+  <nav class="toc" aria-label="{{contents}}">
+    <ol>
+      <li><a href="#tldr">TL;DR</a></li>
+      <li><a href="#background">{{Problem and background}}</a></li>
+      <li><a href="#conclusion">{{Conclusion}}</a></li>
+      <li><a href="#rationale">{{Rationale}}</a></li>
+      <li><a href="#alternatives">{{Alternatives considered}}</a></li>
+      <li><a href="#risks">{{Risks, pre-mortem, kill criteria}}</a></li>
+      <li><a href="#open">{{Open questions and minority positions}}</a></li>
+      <li><a href="#next">{{Next actions}}</a></li>
+      <li><a href="#glossary">{{Glossary}}</a></li>
+      <li><a href="#appendix">{{Appendix}}</a></li>
+      <li><a href="#sources">{{Sources}}</a></li>
+    </ol>
+  </nav>
+
+  <section id="tldr">
+    <h2>TL;DR</h2>
+    <div class="tldr">
+      <!-- 3–5 sentences: the question, the one recommendation, the main reason, the main risk. -->
+      <p>{{tldr}}</p>
+    </div>
+  </section>
+
+  <section id="background">
+    <h2>{{Problem and background}}</h2>
+    <!-- The problem as the brief states it, the success criteria, the constraints,
+         and the context a newcomer needs. -->
+    <p>{{background}}</p>
+  </section>
+
+  <section id="conclusion">
+    <h2>{{Conclusion}}</h2>
+    <div class="recommendation">
+      <!-- Exactly one recommendation. -->
+      <p><span class="label inference">INFERENCE</span>{{recommendation}} <a class="cite" href="rounds/r01/synthesis.md">R1</a></p>
+    </div>
+  </section>
+
+  <section id="rationale">
+    <h2>{{Rationale}}</h2>
+    <ul>
+      <li><span class="label fact">FACT</span>{{claim with source}} <a class="cite" href="materials/papers/index.md">P1</a></li>
+      <li><span class="label inference">INFERENCE</span>{{claim, and what it is inferred from}}</li>
+      <li><span class="label assumption">ASSUMPTION</span>{{claim, and what would falsify it}}</li>
+    </ul>
+  </section>
+
+  <section id="alternatives">
+    <h2>{{Alternatives considered and why they were rejected}}</h2>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>{{Alternative}}</th><th>{{Why it lost}}</th><th>{{What would revive it}}</th></tr></thead>
+        <tbody>
+          <tr><td>{{alternative}}</td><td>{{reason}}</td><td>{{condition}}</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section id="risks">
+    <h2>{{Risks, pre-mortem, and kill criteria}}</h2>
+    <h3>{{Risks}}</h3>
+    <ul><li>{{risk}}</li></ul>
+    <h3>{{Pre-mortem}}</h3>
+    <!-- "It failed a year from now — the most likely story why", and the earliest warning sign. -->
+    <p>{{pre-mortem}}</p>
+    <h3>{{Kill criteria}}</h3>
+    <ul><li>{{observable condition under which to abandon the recommendation}}</li></ul>
+  </section>
+
+  <section id="open">
+    <h2>{{Open questions and minority positions}}</h2>
+    <h3>{{Open questions}}</h3>
+    <ul><li>{{question — who can answer it (user decision or research)}}</li></ul>
+    <h3>{{Minority positions}}</h3>
+    <div class="minority">
+      <p>{{position — why it lost — what would make it win}}</p>
+    </div>
+  </section>
+
+  <section id="next">
+    <h2>{{Next actions}}</h2>
+    <ol><li>{{concrete action, owner if known}}</li></ol>
+  </section>
+
+  <section id="glossary">
+    <h2>{{Glossary}}</h2>
+    <dl class="glossary">
+      <dt>{{term}}</dt>
+      <dd>{{definition}}</dd>
+    </dl>
+  </section>
+
+  <section id="appendix">
+    <h2>{{Appendix}}: {{preset appendix title}}</h2>
+    <!-- brainstorm: option portfolio + evaluation axes; research: concept map + glossary;
+         experiment: hypothesis / controls / metrics / falsification table; design: ADR. -->
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>{{column}}</th><th>{{column}}</th></tr></thead>
+        <tbody><tr><td>{{cell}}</td><td>{{cell}}</td></tr></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section id="sources">
+    <h2>{{Sources}}</h2>
+    <!-- Rounds (R<n> → rounds/rNN/synthesis.md), papers (P<n>, with "full text not verified"
+         for needs-user papers), and user-supplied materials. -->
+    <ul>
+      <li><a class="cite" href="rounds/r01/synthesis.md">R1</a> {{what round 1 settled}}</li>
+      <li><a class="cite" href="materials/papers/index.md">P1</a> {{citation}} — {{full text | full text not verified}}</li>
+    </ul>
+  </section>
+
+  <footer class="doc">
+    <p>{{generated by /refine-loop — session directory, date}}</p>
+  </footer>
+</main>
+</body>
+</html>

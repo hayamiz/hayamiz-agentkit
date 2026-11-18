@@ -1,0 +1,8 @@
+{
+  "name": "refine",
+  "description": "Multi-round, multi-agent idea refinement: /refine-loop runs independent role proposals, anonymized cross-critique, an Opus synthesis, and a Fable big-picture review each round until a round, deadline, or token-budget limit, then writes a self-contained conclusion document plus a Markdown process log.",
+  "version": "0.1.0",
+  "author": {
+    "name": "Yuto Hayamizu"
+  }
+}

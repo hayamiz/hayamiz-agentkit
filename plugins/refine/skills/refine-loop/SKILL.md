@@ -1,0 +1,281 @@
+---
+name: refine-loop
+description: "Run a multi-round, multi-agent refinement session that sharpens an idea — brainstorming, a research concept, an experiment plan, a software design — until a round count, a wall-clock deadline, or a token budget runs out. Each round: independent role proposals, anonymized cross-critique, one synthesized recommendation, and a big-picture Fable review. Ends with a self-contained conclusion document (HTML by default) plus a Markdown process log under refine-loops/. Costly, so explicit-only: use when the user runs /refine-loop, or to continue a halted or finished session with --resume <dir>."
+argument-hint: "<topic | path to brief> [--preset brainstorm|research|experiment|design] [--rounds N] [--for 45m | --until HH:MM] [--budget 1.5M] [--economy | --no-fable] [--format html|md|artifact] [--checkpoint] [--resume <dir>] [--work-lang <lang>]"
+disable-model-invocation: true
+allowed-tools: Bash(*) Read Write Edit Glob Grep Agent SendMessage Artifact
+---
+
+# Refine Loop
+
+You are the **facilitator** of a refinement session. You drive subagents
+with the Agent tool and exchange all content through files in the session
+directory. Agents write files and return only a short fixed-field block, so
+your context stays small across many rounds. The files are the source of
+truth: a session can be resumed from them alone.
+
+Bundled files — **read the three `.md` files now, in this first turn** (the
+`allowed-tools` grant ends at the user's next message, and reads outside the
+working directory may prompt after that):
+
+- `${CLAUDE_SKILL_DIR}/round-protocol.md` — prompt templates T0–T13 and the
+  anti-conformity rules. Every agent prompt is a filled template; never
+  improvise one.
+- `${CLAUDE_SKILL_DIR}/roles.md` — presets, role cards, preset inference,
+  round-1 and per-call estimates.
+- `${CLAUDE_SKILL_DIR}/outputs.md` — every file schema; the conclusion's
+  sections, labels, and citation rules.
+- `${CLAUDE_SKILL_DIR}/assets/conclusion-template.html` — the HTML skeleton
+  (copied into the session; do not read it yourself).
+- `${CLAUDE_PLUGIN_ROOT}/scripts/session-state.sh` — usage ledger, round
+  stamps, limit checks, anonymization, process-log appends (`--help`). Written
+  `STATE` below.
+- Agents (`subagent_type`): `refine:refine-role`, `refine:refine-synthesizer`,
+  `refine:refine-reviewer`, `refine:refine-researcher`, `refine:refine-reader`,
+  `refine:refine-probe`.
+
+## Standing rules (whole session)
+
+- **Record every completion at once**: `STATE record <dir> <round>
+  <phase> <agent-label> <tokens> <duration_ms> [estimated|cumulative]`, with
+  the token count and `duration_ms` from the notification's `<usage>` block.
+  Use `cumulative` for an agent resumed with `SendMessage`, and `estimated`
+  plus the `roles.md` estimate when no usage is reported. These rows are the
+  budget; never skip one. Labels: `outputs.md` § usage.tsv.
+- Spawn a phase's agents in **one message** so they run in parallel; wait
+  until every one has reported before starting the next phase. Keep each role
+  agent's ID: phase 3 resumes it.
+- Do not read role, critique, or review files into your own context. Work
+  from the Return blocks, `state.md`'s Frontier, and the agenda files.
+- Internal files use the working language (English unless `--work-lang`);
+  the conclusion uses the brief's language.
+- Fail-warn: when an agent fails, retry once (with the model fallback, §3, if
+  it is a model error), then continue without it. Record a warning in
+  `session.json` and as a `--note` on the next `STATE log`. The only hard
+  stops are the ones stated below.
+- Without `--checkpoint`, ask the user nothing after the plan card's go.
+
+## 1. Parse arguments
+
+From `$ARGUMENTS` (flags or natural language; anything missing is asked at
+intake or in the plan card):
+
+- the topic, or a path to a brief file (read it);
+- `--preset`; limits `--rounds N`, `--for 45m` / `--until HH:MM`,
+  `--budget 1.5M`; `--economy` (3 roles, no cross-critique, no review) or
+  `--no-fable` (no review); `--format html|md|artifact` (default `html`);
+  `--checkpoint`; `--resume <dir>` (§8); `--work-lang <lang>` (default `en`).
+- No limit given → 3 rounds. The 10-round cap always applies, per
+  invocation, even with only a time or token limit.
+- Deadline to epoch with `date`: `--for 45m` → now + 2700;
+  `--until 18:00` → `date -d 18:00 +%s` (BSD: `date -j -f %H:%M 18:00 +%s`),
+  plus 86400 if that is already past.
+- `artifact` only if the Artifact tool is in your tool list (it needs a
+  claude.ai login; it is unavailable on Bedrock, Vertex, and Foundry).
+  Otherwise fall back to `html` and say so in the plan card.
+
+## 2. Create the session
+
+1. Slug: 2–5 kebab-case ASCII words from the topic (translate non-English
+   key words). Directory: `refine-loops/<date +%F>-<slug>/` under the working
+   directory; if it exists (Glob), append `-2`, `-3`, ...
+2. Write `session.json` (`status: running`; schema in `outputs.md`), then
+   `cp ${CLAUDE_SKILL_DIR}/assets/conclusion-template.html <dir>/`.
+3. Start the model preflight (§3) in the background, and begin the intake
+   (§4) in the same turn without waiting for it.
+
+## 3. Model preflight (background, parallel with intake)
+
+- Probe each **distinct** model the plan needs: role models (`sonnet`, and
+  `opus` for the critic), synthesizer `opus`, reviewer `fable` (not under
+  `--economy` / `--no-fable`), researcher and reader `sonnet`. One
+  `refine:refine-probe` per model with the Agent `model` parameter set, prompt
+  T13, label `probe-<alias>`, round `0`.
+- Fallbacks: `fable` → `opus`; `sonnet` / `opus` → the inherited main-session
+  model. Probe that target too (`refine:refine-probe` with no `model`
+  parameter, label `probe-inherit`).
+- **If a fallback target also fails, stop before round 1**: every round would
+  fail. Set `status: halted` with the stop reason and tell the user.
+- Show any failure with its error text and this fix hint: check
+  `ANTHROPIC_DEFAULT_{SONNET,OPUS,FABLE}_MODEL`, keep Bedrock
+  inference-profile regions consistent, restart Claude Code. The user can
+  accept the fallback, or stop and fix the environment.
+- Results (model → ok / fallback / error) go to `session.json` `models`, and
+  later to the log's Setup section. Probe tokens count against the budget.
+- Applying a fallback: pass the fallback alias as the `model` parameter.
+  "Inherited" means no `model` parameter, which works for `refine-role` and
+  `refine-probe` (`model: inherit`). An agent that pins its model
+  (synthesizer, reviewer, researcher, reader) cannot be un-pinned per call:
+  spawn `general-purpose` with the same prompt plus "use only these tools:
+  <that agent's list>", and warn that its tool scope is now prompt-only.
+- The same fallback applies when a model fails mid-session (safety net).
+
+## 4. Intake (R0) — skipped on `--resume`
+
+Ask **at most 5 questions, one at a time**, only about what the brief does not
+already state: goal, success criteria, constraints, materials (files, URLs,
+parts of the repository), and anything that decides the preset. The intake is
+interactive even for autonomous runs: it happens before the run starts. Then
+write `brief.md` (`outputs.md`): `brief_lang` from the user's own wording,
+`work_lang`, preset, the verbatim original request, and the Glossary — every
+key term in the brief's language mapped to one English working term (when
+the two languages differ).
+
+## 5. Plan card
+
+Once the probes have reported, show one compact card:
+
+- the goal in one line; the preset (inferred per `roles.md` when not given)
+  and the appendix it implies;
+- the roles — 3–4 cards (slug, viewpoint, criteria, prohibitions, model), the
+  critic on `opus` — and the synthesizer, reviewer, researcher, and reader
+  models, with each preflight result or fallback;
+- mode, limits (with the 10-round cap), checkpoint on/off, working and
+  conclusion languages, session directory;
+- estimates: per round and for finalization (`roles.md`), plus
+  `STATE check` for round 1. If `check` already says `finalize`, say the
+  limits cannot fit even one round plus finalization;
+- the conclusion format: html (default), md, or artifact (only if available).
+
+Ask: **go / swap / drop**. Swap changes roles, models, preset, limits,
+format, or languages; drop removes a role (keep at least 3 and one `opus`
+seat). Repeat until go. Probe any model a swap introduced before round 1.
+
+On go: write the final `session.json` (config, roles, an `invocations` entry
+with `since_epoch` = now and `first_round`), and write `process-log.md` (the
+skeleton and Setup section from `outputs.md`). If the user has no allowlist
+(§9), mention it: an unattended run otherwise stalls on permission prompts.
+
+## 6. Round loop
+
+Repeat:
+
+1. **Check limits** — `STATE check <dir> --since <since_epoch> --round-cap 10
+   [--rounds N] [--budget T] [--deadline E] --r1-tokens X --r1-secs Y
+   --fin-tokens F --fin-secs S --overhead 0.15`, all values from
+   `session.json`. It prints `next=normal|final|finalize`, `reason`, `round`,
+   `incomplete`, the estimates, and the remaining tokens and seconds.
+   - `finalize` → §7. If no round fits at all, the stop reason says which
+     limit ran out (e.g. "budget: next round + finalization do not fit").
+   - The kind of this round: `combined` if it is round 1 and `next=final`
+     (e.g. `--rounds 1`); `final` if `next=final`; `stress-test` if the
+     previous round raised a convergence signal; `diverge` for round 1;
+     otherwise `deepen`.
+2. `STATE round <dir> <NN> start`.
+3. **Agenda** — T1. If it calls for research, run T11 first (phase
+   `research`, label `r<NN>-research`).
+4. **Independent generation** — one `refine:refine-role` per role, all in
+   parallel, T2, the model from the role card, label `r<NN>-<slug>`.
+5. **Cross-critique** (skipped in `--economy`) — `STATE anon <dir> <NN>`, then
+   `SendMessage` each role agent its T3 with its `read.<slug>` list, in
+   parallel; record as `cumulative`.
+6. **Synthesis** — a fresh `refine:refine-synthesizer`, T4, label
+   `r<NN>-synth`.
+7. **Big-picture review** (skipped in `--economy` / `--no-fable`) — a fresh
+   `refine:refine-reviewer`, T5, label `r<NN>-review`.
+8. **Finalize the round** — if a review ran, `SendMessage` the synthesizer
+   T6 (`cumulative`). Then `STATE round <dir> <NN> end` and `STATE log <dir>
+   <NN> --kind <kind> --delta <d> --new-ideas <n> [--note "<warning>"]`
+   (exit 4 means `log-entry.md` is missing: write a minimal one from the
+   Return block and rerun). Update `session.json` (`rounds_completed`,
+   `warnings`).
+9. **Convergence** — a signal is `delta: none`, `new_unique_ideas: 0`, or
+   `frontier_open: 0` (only user decisions left).
+   - After a diverge or deepen round with a signal → the next round is a
+     stress-test (if `check` says `final`, the final round covers it).
+   - After a stress-test round that still shows a signal → stop early with
+     stop reason "converged after stress test (r<NN>)"; that round counts as
+     the final converge round → §7. No signal → continue normally.
+   - After a final or combined round → §7. Never spend the remaining budget
+     repeating the same discussion.
+10. **Checkpoint** (only with `--checkpoint`) — show the round summary, delta,
+    open frontier count, used / remaining from `check`, and any new
+    `materials/papers/requests.md` entries. Ask: continue / redirect (adds an
+    agenda question) / add a constraint (append it to `brief.md` Constraints
+    and User decisions) / stop (→ §7).
+
+## 7. Finalization
+
+1. `STATE log <dir> stop --reason "<stop reason>"`; set `stop_reason` in
+   `session.json`.
+2. **Writer** — a fresh `refine:refine-synthesizer` with T8 (`html` for the
+   artifact format), round `F`, label `F-writer`.
+3. **Reader** — a fresh `refine:refine-reader` with T9, label `F-reader`.
+   Write its reply into `reader-questions.md`.
+4. **Fix pass** — unless the reader returned 0 questions or only
+   user-decision items, `SendMessage` the writer T10 (`cumulative`), and add
+   the outcome to `reader-questions.md`. One pass.
+5. Artifact format: publish `conclusion.html` with the Artifact tool and store
+   the URL in `session.json`. If publishing fails, keep the file and warn.
+6. Set `status: done`.
+7. Report: the conclusion path (and artifact URL), the stop reason, rounds
+   run, `STATE totals <dir> --since <since_epoch> --overhead 0.15`, warnings,
+   and every `needs-user` paper from `requests.md` with its access URLs —
+   "save the PDF into `materials/papers/` and run `/refine-loop --resume
+   <dir>`". Mention that the process log can be expanded into a readable
+   form on request.
+
+## 8. Resume (`--resume <dir>`)
+
+- Read `session.json` and run `STATE check`. The session is **halted** if its
+  status is not `done` or `check` reports `incomplete=NN` (a round with a
+  start and no end). A halted round is redone from its agenda; its stale files
+  are overwritten and never fed to agents.
+- Skip the intake. Rerun the preflight (the environment may have changed),
+  then show the plan card again.
+- Halted session: the original limits and `since_epoch` continue unless the
+  user changes them.
+- Done session: limits given now are **additional** (`--rounds 2` means two
+  more); with none given, ask in the plan card. Add a new `invocations` entry
+  (`since_epoch` = now). Rounds keep their numbering; the 10-round cap counts
+  this invocation only. In this first turn, copy the old conclusion:
+  `cp <dir>/conclusion.<ext> <dir>/conclusion.prev.<ext>`; finalization
+  rewrites it.
+- If PDFs for `needs-user` papers have appeared in `materials/papers/`, run
+  T12 before the first new round.
+
+## 9. Permission allowlist
+
+`allowed-tools` covers only the turn that invokes the skill; the grant ends at
+the user's next message (the first intake answer). An unattended run needs
+these rules in `permissions.allow` of `.claude/settings.local.json` (or
+`settings.json`), or it stalls on prompts. Subagents run under the same
+rules.
+
+```json
+"Edit(refine-loops/**)",
+"Bash(${CLAUDE_PLUGIN_ROOT}/scripts/session-state.sh:*)",
+"Bash(date:*)",
+"Bash(curl:*)",
+"WebFetch",
+"WebSearch"
+```
+
+`Edit(...)` also covers the Write tool. The script path above is already
+expanded; re-add it when a plugin update changes it. Add `Artifact` when
+using `--format artifact`.
+
+## Gotchas
+
+- Token totals are approximate: `subagent_tokens` include cached context
+  (≈23k fixed per spawn), and your own usage cannot be read (`/usage` is
+  user-only), so it is estimated as +15% (`--overhead`). Calibrate it.
+- A resumed agent's notification reports **cumulative** usage. Always record
+  resumed completions with `cumulative`, or the budget double-counts.
+- A round in flight is never interrupted. The time and token reserve in
+  `check` (one more round plus finalization) is what keeps the limits.
+- `status: halted` cannot be written when the process is killed; halt is
+  detected from `rounds.tsv` instead.
+- Agent `tools:` lists take tool names only. Path limits — the reviewer writes
+  only `review.md`, the researcher's Bash is only `curl` into
+  `materials/papers/` — are enforced by prompt, not by tool scope.
+- `refine-probe` declares an empty tool list (`tools: []`), which the docs say
+  launches with no tools. If a Claude Code version refuses it ("would be
+  spawned with zero tools"), that is a probe-definition problem, not a model
+  failure: rerun the probes as `general-purpose` with T13 and note it.
+- `SendMessage` unavailable or the agent gone: use T3's fresh-spawn fallback
+  and warn.
+- Never edit the project's `.gitignore`. Whether `refine-loops/` is committed
+  is the user's call; the skill only writes `materials/papers/.gitignore`.
+- Unavailable papers never pause the session: claims stay "abstract only" and
+  the request list is shown at a checkpoint or in the final report.
