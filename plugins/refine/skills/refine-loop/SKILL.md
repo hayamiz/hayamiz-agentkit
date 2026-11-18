@@ -36,11 +36,21 @@ working directory may prompt after that):
 
 ## Standing rules (whole session)
 
-- **Never stall on a notification.** An agent's hand-back report means it is
-  done: continue at once. Never end a turn only to wait for its usage
-  notification — that notification does not start a new turn. Ending a turn
-  is fine only while other agents of the same phase are still running: their
-  completion wakes you.
+- **Wake-source invariant.** Never end a turn unless something is pending
+  that will wake you:
+  - (a) another agent of the current phase that has not handed back yet; or
+  - (b) a background timer you just started (`Bash` with
+    `run_in_background: true`, e.g. `sleep 120`). Its completion
+    notification does start a new turn.
+
+  If neither exists, do not end the turn: continue with the next step.
+  - An agent's hand-back report (its Return block) is the **only**
+    completion signal to act on.
+  - The later "Agent … finished" task notification is informational. It
+    never wakes you, so never wait for it.
+  - A background timer is the only allowed way to wait for anything, e.g. a
+    back-off before retrying a rate-limited agent. Never use it to wait for
+    a usage notification.
 - **Record usage for every agent**: `STATE record <dir> <round> <phase>
   <agent-label> <tokens> <duration_ms> [estimated|halted|cumulative] --since
   <since_epoch> [--budget <T>]` (labels: `outputs.md` § usage.tsv). These rows
@@ -48,10 +58,11 @@ working directory may prompt after that):
   - `<usage>` visible → record its token count and `duration_ms`; use
     `cumulative` for an agent resumed with `SendMessage`.
   - Report handed back, no `<usage>` seen yet → record a provisional row
-    flagged `estimated`: the same role and phase's last measured tokens, else
-    the `roles.md` estimate. When the real notification shows up later
-    (bundled with a later turn), record the actual value; the script then
-    ignores the provisional row.
+    flagged `estimated` in the same turn: the same role and phase's last
+    measured tokens, else the `roles.md` estimate.
+  - **Reconcile at the start of every step**: for each "Agent … finished"
+    notification now visible in your context whose row is still provisional,
+    record the actual value. The script then ignores the provisional row.
   - With a budget set, pass `--budget`: each record prints `budget_exceeded`.
     `yes` triggers the budget rule (§6).
 - Spawn a phase's agents in **one message** so they run in parallel; start
@@ -105,6 +116,9 @@ intake or in the plan card):
   `--economy` / `--no-fable`), researcher and reader `sonnet`. One
   `refine:refine-probe` per model with the Agent `model` parameter set, prompt
   T13, label `probe-<alias>`, round `0`.
+  - When a probe hands back: in that same turn, record its usage
+    (`estimated` if no `<usage>` is visible yet) and carry on with the intake
+    or the plan card. Do not wait for its notification.
 - Fallbacks: `fable` → `opus`; `sonnet` / `opus` → the inherited main-session
   model. Probe that target too (`refine:refine-probe` with no `model`
   parameter, label `probe-inherit`).
@@ -177,6 +191,12 @@ before the preflight, §2 / §8). For a new session, write `process-log.md`
 
 ## 6. Round loop
 
+Every step starts by reconciling provisional usage rows (standing rules).
+Each agent step ends the same way, marked **↳** below. When its last agent
+hands back, in the same turn: record usage (`estimated` if its `<usage>` is
+not visible yet), then start the next step. Do not wait for the usage
+notification.
+
 Repeat:
 
 1. **Check limits** — `STATE check <dir> --since <since_epoch> --round-cap 10
@@ -194,13 +214,17 @@ Repeat:
 2. `STATE round <dir> <NN> start`.
 3. **Agenda** — T1. If an agenda question needs research, run T11 first
    (phase `research`, label `r<NN>-research`).
+   **↳** Researcher hands back: same turn — record usage, start step 4.
 4. **Independent generation** — one `refine:refine-role` per role, all in
    parallel, T2, the model from the role card, label `r<NN>-<slug>`.
+   **↳** Last role hands back: same turn — record usage, start step 5 (or
+   step 6 in `--economy`).
    - **Research before synthesis**: if a role returned `needs_research` other
      than `none` (or an agenda research item is still unanswered), run T11
      for up to 3 of those questions now, in parallel with step 5 (label
      `r<NN>-research-2`); the synthesizer reads its notes. Any round kind may
-     do this, the final round included.
+     do this, the final round included. It belongs to step 5's phase: step 6
+     starts when it and the critiques have all handed back.
    - Both research steps need `research: on` and the budget gate: skip when
      `budget_exceeded=yes`, or when a budget is set and `remaining_tokens`
      from the last `check` is below the `roles.md` researcher estimate plus
@@ -208,12 +232,18 @@ Repeat:
 5. **Cross-critique** (skipped in `--economy`) — `STATE anon <dir> <NN>`, then
    `SendMessage` each role agent its T3 with its `read.<slug>` list, in
    parallel; record as `cumulative`.
+   **↳** Last critique (and research) hands back: same turn — record usage,
+   start step 6.
 6. **Synthesis** — a fresh `refine:refine-synthesizer`, T4, label
    `r<NN>-synth`.
+   **↳** Synthesizer hands back: same turn — record usage, start step 7 (or
+   step 8).
 7. **Big-picture review** (skipped in `--economy` / `--no-fable`) — a fresh
    `refine:refine-reviewer`, T5, label `r<NN>-review`.
+   **↳** Reviewer hands back: same turn — record usage, start step 8.
 8. **Finalize the round** — if a review ran, `SendMessage` the synthesizer
-   T6 (`cumulative`). Then `STATE round <dir> <NN> end` and `STATE log <dir>
+   T6 (`cumulative`); **↳** when it hands back, same turn — record usage and
+   go on. Then `STATE round <dir> <NN> end` and `STATE log <dir>
    <NN> --kind <kind> --delta <d> --new-ideas <n> [--note "<warning>"]`
    (exit 4 means `log-entry.md` is missing: write a minimal one from the
    Return block and rerun). Update `session.json` (`rounds_completed`,
@@ -244,13 +274,20 @@ budget; that is accepted. Deadline handling is unchanged.
 
 1. `STATE log <dir> stop --reason "<stop reason>"`; set `stop_reason` in
    `session.json`.
+Steps 2–4 end like the round steps (**↳**): record usage in the hand-back
+turn and go straight on.
+
 2. **Writer** — a fresh `refine:refine-synthesizer` with T8 (`html` for the
    artifact format), round `F`, label `F-writer`.
+   **↳** Writer hands back: same turn — record usage, start the reader.
 3. **Reader** — a fresh `refine:refine-reader` with T9, label `F-reader`.
    Write its reply into `reader-questions.md`.
+   **↳** Reader hands back: same turn — record usage, start the fix pass (or
+   step 5).
 4. **Fix pass** — unless the reader returned 0 questions or only
    user-decision items, `SendMessage` the writer T10 (`cumulative`), and add
    the outcome to `reader-questions.md`. One pass.
+   **↳** Writer hands back: same turn — record usage, go on to step 5.
 5. Artifact format: publish `conclusion.html` with the Artifact tool and store
    the URL in `session.json`. If publishing fails, keep the file and warn.
 6. Set `status: done`.
@@ -308,12 +345,14 @@ rules.
 "Edit(refine-loops/**)",
 "Bash(${CLAUDE_PLUGIN_ROOT}/scripts/session-state.sh:*)",
 "Bash(date:*)",
+"Bash(sleep:*)",
 "Bash(curl:*)",
 "WebFetch",
 "WebSearch"
 ```
 
-`Edit(...)` also covers the Write tool. The script path above is already
+`Edit(...)` also covers the Write tool. `sleep` is only for the background
+timer (wake-source invariant). The script path above is already
 expanded; re-add it when a plugin update changes it. Add `Artifact` when
 using `--format artifact`.
 
@@ -325,9 +364,16 @@ using `--format artifact`.
 - A resumed agent's notification reports **cumulative** usage. Always record
   resumed completions with `cumulative --since <since_epoch>`, or the budget
   double-counts (or, across invocations, records 0).
-- A hand-back report can arrive before its usage notification, and that
-  notification does not wake you. Ending the turn to wait for it stalls an
-  autonomous run: record a provisional `estimated` row and move on.
+- **Forbidden pattern**: 「使用量を記録するため、完了通知を待ちます」 ("I will
+  wait for the completion notification to record usage"), then ending the
+  turn.
+  - A live run stalled this way three times, once each after a role, the
+    synthesizer, and the writer.
+  - The "Agent … finished" notification arrives after the hand-back and does
+    not start a new turn, so nothing wakes you and the run stops until a
+    human types something.
+  - An exact usage figure is never worth stopping for: record `estimated`,
+    continue, and reconcile at the next step.
 - A round in flight is never interrupted. The time and token reserve in
   `check` (one more round plus finalization) is what keeps the limits.
 - The budget stops new rounds, not finalization: a round that crosses the
