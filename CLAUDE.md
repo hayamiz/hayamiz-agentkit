@@ -24,6 +24,7 @@ plugins/                Claude Code plugins, shipped via marketplace.json
   gardener/             Repo-health audit plugin.
   ticket/               File-based ticket workflow (init / create / grill / check / triage / fix).
   commit/               Session-aware git commit helpers (/commit-session, /commit-all).
+  refine/               Multi-round, multi-agent idea refinement (/refine-loop).
 .claude-plugin/
   marketplace.json      Marketplace manifest listing plugins/* for Claude Code.
 apm.yml                 APM project manifest (this repo's own dependencies — skills only)
@@ -61,7 +62,8 @@ apm_modules/            APM install output (gitignored)
 - `/plugin marketplace add hayamiz/hayamiz-agentkit` — register the marketplace
   for plugins. Then `/plugin install ticket@hayamiz-agentkit`,
   `/plugin install gardener@hayamiz-agentkit`,
-  `/plugin install commit@hayamiz-agentkit`.
+  `/plugin install commit@hayamiz-agentkit`,
+  `/plugin install refine@hayamiz-agentkit`.
 - `/commit-session` — commit only the files changed in the current session,
   grouped into semantically coherent commits (provided by the `commit` plugin).
 - `/commit-all` — commit every dirty file, similarly grouped (provided by the
@@ -71,6 +73,10 @@ apm_modules/            APM install output (gitignored)
   `ticket` plugin). See each skill's `SKILL.md` for details.
 - `/gardener` — repo health audit. Reference checklists live in
   `plugins/gardener/*.md`.
+- `/refine-loop` — multi-round, multi-agent refinement session on a topic or
+  brief, bounded by rounds / deadline / token budget; writes
+  `refine-loops/<date>-<slug>/` (provided by the `refine` plugin). Explicit-only
+  and costly; see its `SKILL.md`.
 
 ## Tickets
 

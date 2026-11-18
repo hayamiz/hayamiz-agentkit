@@ -18,6 +18,11 @@
       "name": "commit",
       "source": "./plugins/commit",
       "description": "Session-aware git commit helpers: /commit-session commits only files changed this session, /commit-all commits every dirty file — both grouped into semantically coherent Conventional-Commits commits."
+    },
+    {
+      "name": "refine",
+      "source": "./plugins/refine",
+      "description": "Multi-round, multi-agent idea refinement: /refine-loop iterates independent proposals, anonymized critique, synthesis, and a big-picture review until a round, deadline, or token-budget limit, then writes a self-contained conclusion document."
     }
   ]
 }
