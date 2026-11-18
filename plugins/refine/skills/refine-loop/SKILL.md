@@ -38,12 +38,19 @@ working directory may prompt after that):
 
 - **Wake-source invariant.** Never end a turn unless something is pending
   that will wake you:
-  - (a) another agent of the current phase that has not handed back yet; or
+  - (a) another agent of the current phase that has not handed back yet;
   - (b) a background timer you just started (`Bash` with
     `run_in_background: true`, e.g. `sleep 120`). Its completion
-    notification does start a new turn.
+    notification does start a new turn;
+  - (c) you have just asked the user a question and are waiting for the
+    answer: an AskUserQuestion, or a plain question such as an intake
+    question, the plan card, a checkpoint, or the preflight-failure choice.
+    The user's reply wakes you. (c) never covers waiting for an agent's
+    usage notification;
+  - (d) the session has ended: the final report is delivered, or a halt or
+    stop has been reported to the user.
 
-  If neither exists, do not end the turn: continue with the next step.
+  If none of these holds, do not end the turn: continue with the next step.
   - An agent's hand-back report (its Return block) is the **only**
     completion signal to act on.
   - The later "Agent … finished" task notification is informational. It
@@ -62,7 +69,8 @@ working directory may prompt after that):
     measured tokens, else the `roles.md` estimate.
   - **Reconcile at the start of every step**: for each "Agent … finished"
     notification now visible in your context whose row is still provisional,
-    record the actual value. The script then ignores the provisional row.
+    record the actual value (for a resumed agent: `cumulative --since
+    <since_epoch>`). The script then ignores the provisional row.
   - With a budget set, pass `--budget`: each record prints `budget_exceeded`.
     `yes` triggers the budget rule (§6).
 - Spawn a phase's agents in **one message** so they run in parallel; start
@@ -116,9 +124,10 @@ intake or in the plan card):
   `--economy` / `--no-fable`), researcher and reader `sonnet`. One
   `refine:refine-probe` per model with the Agent `model` parameter set, prompt
   T13, label `probe-<alias>`, round `0`.
-  - When a probe hands back: in that same turn, record its usage
-    (`estimated` if no `<usage>` is visible yet) and carry on with the intake
-    or the plan card. Do not wait for its notification.
+  - When a probe hands back, including a fallback probe launched after a
+    failure: in that same turn, record its usage (`estimated` if no
+    `<usage>` is visible yet) and carry on with the intake or the plan card.
+    Do not wait for its notification.
 - Fallbacks: `fable` → `opus`; `sonnet` / `opus` → the inherited main-session
   model. Probe that target too (`refine:refine-probe` with no `model`
   parameter, label `probe-inherit`).
@@ -224,7 +233,9 @@ Repeat:
      for up to 3 of those questions now, in parallel with step 5 (label
      `r<NN>-research-2`); the synthesizer reads its notes. Any round kind may
      do this, the final round included. It belongs to step 5's phase: step 6
-     starts when it and the critiques have all handed back.
+     starts when it and the critiques have all handed back. In `--economy`
+     (no step 5) it runs alone right after generation, and step 6 starts
+     when it hands back.
    - Both research steps need `research: on` and the budget gate: skip when
      `budget_exceeded=yes`, or when a budget is set and `remaining_tokens`
      from the last `check` is below the `roles.md` researcher estimate plus
@@ -272,11 +283,11 @@ budget; that is accepted. Deadline handling is unchanged.
 
 ## 7. Finalization
 
-1. `STATE log <dir> stop --reason "<stop reason>"`; set `stop_reason` in
-   `session.json`.
 Steps 2–4 end like the round steps (**↳**): record usage in the hand-back
 turn and go straight on.
 
+1. `STATE log <dir> stop --reason "<stop reason>"`; set `stop_reason` in
+   `session.json`.
 2. **Writer** — a fresh `refine:refine-synthesizer` with T8 (`html` for the
    artifact format), round `F`, label `F-writer`.
    **↳** Writer hands back: same turn — record usage, start the reader.
