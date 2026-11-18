@@ -135,8 +135,10 @@ Written only by the facilitator (Write the whole file each time).
 }
 ```
 
-`0` means "not set" for a limit. `invocations[-1].since_epoch` is the `--since`
-value for `check` and `totals`, so limits added on `--resume` count only the new
+`0` means "not set" for a limit. `invocations[-1].since_epoch` is the epoch at
+invocation start, taken before the preflight probes are spawned, so each
+invocation's budget includes its own probes. It is the `--since` value for
+`check` and `totals`, so limits added on `--resume` count only the new
 invocation.
 
 ## usage.tsv and rounds.tsv

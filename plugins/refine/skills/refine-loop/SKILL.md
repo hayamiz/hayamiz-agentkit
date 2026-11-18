@@ -79,8 +79,10 @@ intake or in the plan card):
 1. Slug: 2–5 kebab-case ASCII words from the topic (translate non-English
    key words). Directory: `refine-loops/<date +%F>-<slug>/` under the working
    directory; if it exists (Glob), append `-2`, `-3`, ...
-2. Write `session.json` (`status: running`; schema in `outputs.md`), then
-   `cp ${CLAUDE_SKILL_DIR}/assets/conclusion-template.html <dir>/`.
+2. Write `session.json` (`status: running`; schema in `outputs.md`) with an
+   `invocations` entry whose `since_epoch` is `date +%s` taken now, before any
+   probe is spawned, so this invocation's probe tokens count against its
+   budget. Then `cp ${CLAUDE_SKILL_DIR}/assets/conclusion-template.html <dir>/`.
 3. Start the model preflight (§3) in the background, and begin the intake
    (§4) in the same turn without waiting for it.
 
@@ -141,8 +143,9 @@ Ask: **go / swap / drop**. Swap changes roles, models, preset, limits,
 format, or languages; drop removes a role (keep at least 3 and one `opus`
 seat). Repeat until go. Probe any model a swap introduced before round 1.
 
-On go: write the final `session.json` (config, roles, an `invocations` entry
-with `since_epoch` = now and `first_round`), and write `process-log.md` (the
+On go: write the final `session.json` (config, roles, and the current
+`invocations` entry's `first_round` and limits — keep the `since_epoch` set
+before the preflight, §2 / §8), and write `process-log.md` (the
 skeleton and Setup section from `outputs.md`). If the user has no allowlist
 (§9), mention it: an unattended run otherwise stalls on permission prompts.
 
@@ -227,7 +230,9 @@ Repeat:
   user changes them.
 - Done session: limits given now are **additional** (`--rounds 2` means two
   more); with none given, ask in the plan card. Add a new `invocations` entry
-  (`since_epoch` = now). Rounds keep their numbering; the 10-round cap counts
+  before rerunning the preflight (`since_epoch` = `date +%s` at invocation
+  start), so its probes count against the new budget. Rounds keep their
+  numbering; the 10-round cap counts
   this invocation only. In this first turn, copy the old conclusion:
   `cp <dir>/conclusion.<ext> <dir>/conclusion.prev.<ext>`; finalization
   rewrites it.
