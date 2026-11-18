@@ -120,6 +120,7 @@ Written only by the facilitator (Write the whole file each time).
   "mode": "standard | no-fable | economy",
   "format": "html | md | artifact",
   "checkpoint": false,
+  "research": true,
   "brief_lang": "ja",
   "work_lang": "en",
   "limits": { "rounds": 4, "deadline_epoch": 0, "budget_tokens": 1500000, "round_cap": 10 },
@@ -138,8 +139,10 @@ Written only by the facilitator (Write the whole file each time).
 `0` means "not set" for a limit. `invocations[-1].since_epoch` is the epoch at
 invocation start, taken before the preflight probes are spawned, so each
 invocation's budget includes its own probes. It is the `--since` value for
-`check` and `totals`, so limits added on `--resume` count only the new
-invocation.
+`check`, `totals`, and `record`, so limits added on `--resume` count only the
+new invocation. Every resume appends an entry; a halted resume copies the
+halted entry's `since_epoch` and limits, so they continue. `research` is the
+plan card's research on/off.
 
 ## usage.tsv and rounds.tsv
 
@@ -147,14 +150,22 @@ Maintained by `session-state.sh`; never edit them by hand.
 
 - `usage.tsv` — `ts  round  phase  agent  tokens  duration_ms  note`. `round` is
   `00` for setup (preflight probes), `NN` for a round (researcher calls count
-  toward the round they feed), `F` for finalization. `note` is `-`,
-  `estimated` (no usage reported), or `cumulative:<raw>` (a resumed agent's
-  cumulative report, stored as the delta).
+  toward the round they feed), `F` for finalization. `note` is one of:
+  - `-` — measured;
+  - `estimated` — provisional, no usage seen yet;
+  - `estimated halted` — an agent lost in a halt; never superseded;
+  - `cumulative:<raw>` — a resumed agent's cumulative report, stored as the
+    delta over its measured rows since `--since`.
+- The file is append-only. `totals`, `check`, and `log` ignore a provisional
+  `estimated` row once the same round/phase/agent has a measured row, or once
+  a later `cumulative:` row for the same round/agent covers it.
 - `rounds.tsv` — `round  start  end` (epoch seconds; `end` is `-` while a round
   runs). A round with a start and no end is incomplete and is redone.
 
 Use one stable `agent` label per spawn and reuse it for its resumes, e.g.
-`r03-critic`, `r03-synth`, `r03-review`, `F-writer`, `F-reader`, `probe-fable`.
+`r03-critic`, `r03-synth`, `r03-review`, `r03-research`, `r03-research-2`,
+`F-writer`, `F-reader`, `probe-fable`. A redone halted round adds `-redo`
+(`r03-critic-redo`, then `-redo2`).
 
 ## Round files
 
@@ -302,6 +313,16 @@ brief: brief.md
 
 Keep the `<!-- /timeline -->` marker line exactly; `log` inserts each timeline
 row above it.
+
+After a resume, `log resume --invocation N`:
+
+- renames the previous `## Stop` to `## Stop (invocation N-1)`;
+- scopes the original Setup line to `- warnings (invocation 1): ...`;
+- adds a `### Resume (invocation N)` entry (`resumed_at`, this invocation's
+  warnings) at the end of Setup.
+
+New rounds are then appended as usual. The session's last section is its one
+unlabelled `## Stop`.
 
 ## Research notes and papers
 

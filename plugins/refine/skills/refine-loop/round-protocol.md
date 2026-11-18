@@ -65,10 +65,15 @@ Also:
   what changes?") and a facilitator note saying why.
 - `user-decision` items are never agenda questions; queue them for the
   checkpoint or the end-of-session report.
-- If an agenda question is tagged `needs-research` and the last `check` said
-  `next=normal`, spawn the researcher (T11) for it before generation, and list
-  `materials/research-r<NN>.md` under Focus materials. At most one researcher
-  per round, covering up to 3 items. Never in a final round.
+- If an agenda question is tagged `needs-research`, spawn the researcher
+  (T11) for it before generation, and list `materials/research-r<NN>.md`
+  under Focus materials. Questions the roles flag during generation get a
+  second research step before synthesis (SKILL.md §6, step 4). Each research
+  step covers up to 3 items, and any round kind may use it, the final round
+  included. Both need `research: on` in `session.json` and the budget gate:
+  skip when `budget_exceeded=yes`, or when a budget is set and
+  `remaining_tokens` is below the `roles.md` researcher estimate plus
+  `fin_tokens`.
 
 ## Kind blocks (`<KIND_BLOCK>` in T2)
 

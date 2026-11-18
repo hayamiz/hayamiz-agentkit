@@ -36,15 +36,27 @@ working directory may prompt after that):
 
 ## Standing rules (whole session)
 
-- **Record every completion at once**: `STATE record <dir> <round>
-  <phase> <agent-label> <tokens> <duration_ms> [estimated|cumulative]`, with
-  the token count and `duration_ms` from the notification's `<usage>` block.
-  Use `cumulative` for an agent resumed with `SendMessage`, and `estimated`
-  plus the `roles.md` estimate when no usage is reported. These rows are the
-  budget; never skip one. Labels: `outputs.md` § usage.tsv.
-- Spawn a phase's agents in **one message** so they run in parallel; wait
-  until every one has reported before starting the next phase. Keep each role
-  agent's ID: phase 3 resumes it.
+- **Never stall on a notification.** An agent's hand-back report means it is
+  done: continue at once. Never end a turn only to wait for its usage
+  notification — that notification does not start a new turn. Ending a turn
+  is fine only while other agents of the same phase are still running: their
+  completion wakes you.
+- **Record usage for every agent**: `STATE record <dir> <round> <phase>
+  <agent-label> <tokens> <duration_ms> [estimated|halted|cumulative] --since
+  <since_epoch> [--budget <T>]` (labels: `outputs.md` § usage.tsv). These rows
+  are the budget; never skip one.
+  - `<usage>` visible → record its token count and `duration_ms`; use
+    `cumulative` for an agent resumed with `SendMessage`.
+  - Report handed back, no `<usage>` seen yet → record a provisional row
+    flagged `estimated`: the same role and phase's last measured tokens, else
+    the `roles.md` estimate. When the real notification shows up later
+    (bundled with a later turn), record the actual value; the script then
+    ignores the provisional row.
+  - With a budget set, pass `--budget`: each record prints `budget_exceeded`.
+    `yes` triggers the budget rule (§6).
+- Spawn a phase's agents in **one message** so they run in parallel; start
+  the next phase once every one has handed back. Keep each role agent's ID:
+  phase 3 resumes it.
 - Do not read role, critique, or review files into your own context. Work
   from the Return blocks, `state.md`'s Frontier, and the agenda files.
 - Internal files use the working language (English unless `--work-lang`);
@@ -125,28 +137,42 @@ the two languages differ).
 
 ## 5. Plan card
 
-Once the probes have reported, show one compact card:
+Once every probe has handed back, show the card in exactly this layout. Every
+line is present, with `none` where it has nothing to show; never emit an
+empty bullet or a trailing blank item.
 
-- the goal in one line; the preset (inferred per `roles.md` when not given)
-  and the appendix it implies;
-- the roles — 3–4 cards (slug, viewpoint, criteria, prohibitions, model), the
-  critic on `opus` — and the synthesizer, reviewer, researcher, and reader
-  models, with each preflight result or fallback;
-- mode, limits (with the 10-round cap), checkpoint on/off, working and
-  conclusion languages, session directory;
-- estimates: per round and for finalization (`roles.md`), plus
-  `STATE check` for round 1. If `check` already says `finalize`, say the
-  limits cannot fit even one round plus finalization;
-- the conclusion format: html (default), md, or artifact (only if available).
+```text
+Plan — <goal in one line>
+Preset: <preset> (appendix: <appendix>) · Mode: <mode> · Format: <html | md | artifact>
+Roles:
+  1. <slug> (<model>) — <viewpoint>; criteria: <...>; prohibitions: <...>
+Agents: synthesizer <model> · reviewer <model | skipped> · researcher <model> · reader <model>
+Preflight: <alias ok | alias → fallback (error; fix hint)>, ...
+Limits: rounds <N | none> · deadline <HH:MM | none> · budget <T | none> (finalization may exceed it) · cap 10
+Research: <on | off> · Checkpoint: <on | off> · Languages: work <lang>, conclusion <lang>
+Estimates: ~<tokens> / ~<secs> per round · finalization ~<tokens> / ~<secs> · round 1: check next=<...>
+Session: refine-loops/<dir>
+Reply: go | swap <what> | drop <slug>
+```
+
+- One `Roles:` line per role, 3–4 roles, the critic on `opus`; the preset is
+  inferred per `roles.md` when not given. Estimates come from `roles.md` plus
+  `STATE check`; if `check` already says `finalize`, say the limits cannot
+  fit even one round plus finalization.
+- Research is `on` (web, budget-gated) unless the brief or the user rules it
+  out; record it as `research` in `session.json`.
+- Format: html (default), md, or artifact (only if available).
 
 Ask: **go / swap / drop**. Swap changes roles, models, preset, limits,
-format, or languages; drop removes a role (keep at least 3 and one `opus`
-seat). Repeat until go. Probe any model a swap introduced before round 1.
+format, research, or languages; drop removes a role (keep at least 3 and one
+`opus` seat). Repeat until go. Probe any model a swap introduced before
+round 1.
 
 On go: write the final `session.json` (config, roles, and the current
 `invocations` entry's `first_round` and limits — keep the `since_epoch` set
-before the preflight, §2 / §8), and write `process-log.md` (the
-skeleton and Setup section from `outputs.md`). If the user has no allowlist
+before the preflight, §2 / §8). For a new session, write `process-log.md`
+(the skeleton and Setup section from `outputs.md`); on a resume, use
+`STATE log resume` instead (§8). If the user has no allowlist
 (§9), mention it: an unattended run otherwise stalls on permission prompts.
 
 ## 6. Round loop
@@ -156,8 +182,9 @@ Repeat:
 1. **Check limits** — `STATE check <dir> --since <since_epoch> --round-cap 10
    [--rounds N] [--budget T] [--deadline E] --r1-tokens X --r1-secs Y
    --fin-tokens F --fin-secs S --overhead 0.15`, all values from
-   `session.json`. It prints `next=normal|final|finalize`, `reason`, `round`,
-   `incomplete`, the estimates, and the remaining tokens and seconds.
+   `session.json`. It prints `next=normal|final|finalize`, `reason`,
+   `budget_exceeded`, `round`, `incomplete`, the estimates, and the remaining
+   tokens and seconds.
    - `finalize` → §7. If no round fits at all, the stop reason says which
      limit ran out (e.g. "budget: next round + finalization do not fit").
    - The kind of this round: `combined` if it is round 1 and `next=final`
@@ -165,10 +192,19 @@ Repeat:
      previous round raised a convergence signal; `diverge` for round 1;
      otherwise `deepen`.
 2. `STATE round <dir> <NN> start`.
-3. **Agenda** — T1. If it calls for research, run T11 first (phase
-   `research`, label `r<NN>-research`).
+3. **Agenda** — T1. If an agenda question needs research, run T11 first
+   (phase `research`, label `r<NN>-research`).
 4. **Independent generation** — one `refine:refine-role` per role, all in
    parallel, T2, the model from the role card, label `r<NN>-<slug>`.
+   - **Research before synthesis**: if a role returned `needs_research` other
+     than `none` (or an agenda research item is still unanswered), run T11
+     for up to 3 of those questions now, in parallel with step 5 (label
+     `r<NN>-research-2`); the synthesizer reads its notes. Any round kind may
+     do this, the final round included.
+   - Both research steps need `research: on` and the budget gate: skip when
+     `budget_exceeded=yes`, or when a budget is set and `remaining_tokens`
+     from the last `check` is below the `roles.md` researcher estimate plus
+     `fin_tokens`.
 5. **Cross-critique** (skipped in `--economy`) — `STATE anon <dir> <NN>`, then
    `SendMessage` each role agent its T3 with its `read.<slug>` list, in
    parallel; record as `cumulative`.
@@ -197,6 +233,13 @@ Repeat:
     agenda question) / add a constraint (append it to `brief.md` Constraints
     and User decisions) / stop (→ §7).
 
+**Budget rule.** When a `record` (or `check`) reports `budget_exceeded=yes`,
+the current round becomes the last one. Finish its remaining phases so it
+still produces a synthesis (skip any research step not yet started), end and
+log the round, then go straight to §7 with stop reason
+`budget exceeded during r<NN>`. Finalization may push usage further past the
+budget; that is accepted. Deadline handling is unchanged.
+
 ## 7. Finalization
 
 1. `STATE log <dir> stop --reason "<stop reason>"`; set `stop_reason` in
@@ -224,18 +267,32 @@ Repeat:
   status is not `done` or `check` reports `incomplete=NN` (a round with a
   start and no end). A halted round is redone from its agenda; its stale files
   are overwritten and never fed to agents.
-- Skip the intake. Rerun the preflight (the environment may have changed),
-  then show the plan card again.
-- Halted session: the original limits and `since_epoch` continue unless the
-  user changes them.
+- Skip the intake. Every resume adds an `invocations` entry before the
+  preflight reruns (the environment may have changed); then show the plan
+  card again.
+- Halted session: the new entry copies the halted invocation's `since_epoch`
+  and limits, so they continue unless the user changes them. Before redoing
+  round NN, add a `halted` row for every agent of that round that was started
+  but has no usage row: `STATE record <dir> <NN> <phase> <label> <tokens> 0
+  halted --since <since_epoch>`, with that role's last measured tokens for
+  the phase, else the `roles.md` estimate. Count a phase as started when its
+  trigger exists: generation once `agenda.md` exists, critique once `anon/`
+  exists, the synthesizer, reviewer, or researcher once its output file
+  exists. Label the redone round's agents with a `-redo` suffix
+  (`r03-critic-redo`; `-redo2` after a second halt), so their rows never mix
+  with the dead attempt's.
 - Done session: limits given now are **additional** (`--rounds 2` means two
-  more); with none given, ask in the plan card. Add a new `invocations` entry
-  before rerunning the preflight (`since_epoch` = `date +%s` at invocation
-  start), so its probes count against the new budget. Rounds keep their
-  numbering; the 10-round cap counts
-  this invocation only. In this first turn, copy the old conclusion:
+  more); with none given, ask in the plan card. The new entry's
+  `since_epoch` is `date +%s` at invocation start, so its probes count
+  against the new budget. Rounds keep their numbering; the 10-round cap
+  counts this invocation only. In this first turn, copy the old conclusion:
   `cp <dir>/conclusion.<ext> <dir>/conclusion.prev.<ext>`; finalization
   rewrites it.
+- On go, run `STATE log <dir> resume --invocation <N> [--note "<warning>"]...`
+  with this invocation's warnings (halted round, `halted` rows, preflight
+  fallbacks). It labels the previous `## Stop` as `## Stop (invocation N-1)`
+  and adds a `### Resume (invocation N)` entry to Setup; never rewrite
+  `process-log.md` by hand.
 - If PDFs for `needs-user` papers have appeared in `materials/papers/`, run
   T12 before the first new round.
 
@@ -266,9 +323,15 @@ using `--format artifact`.
   (≈23k fixed per spawn), and your own usage cannot be read (`/usage` is
   user-only), so it is estimated as +15% (`--overhead`). Calibrate it.
 - A resumed agent's notification reports **cumulative** usage. Always record
-  resumed completions with `cumulative`, or the budget double-counts.
+  resumed completions with `cumulative --since <since_epoch>`, or the budget
+  double-counts (or, across invocations, records 0).
+- A hand-back report can arrive before its usage notification, and that
+  notification does not wake you. Ending the turn to wait for it stalls an
+  autonomous run: record a provisional `estimated` row and move on.
 - A round in flight is never interrupted. The time and token reserve in
   `check` (one more round plus finalization) is what keeps the limits.
+- The budget stops new rounds, not finalization: a round that crosses the
+  budget is finished, and finalization may push usage further past it.
 - `status: halted` cannot be written when the process is killed; halt is
   detected from `rounds.tsv` instead.
 - Agent `tools:` lists take tool names only. Path limits — the reviewer writes
