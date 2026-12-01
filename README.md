@@ -15,7 +15,7 @@ skills/     APM-distributed skills (one directory per skill, each with SKILL.md)
             (currently none shipped from here — the commit helpers are now the commit plugin)
 plugins/    Claude Code plugin marketplace plugins (one directory per plugin)
   gardener/  Repository health audit — docs sync, best-practices checks, etc.
-  ticket/    File-based ticket workflow (init / create / check / triage / fix)
+  ticket/    File-based ticket workflow (init / create / check / show / triage / fix)
   commit/    Session-aware git commit helpers (/commit-session, /commit-all)
   refine/    Multi-round, multi-agent idea refinement (/refine-loop)
 .claude-plugin/
@@ -42,7 +42,7 @@ Register the marketplace and install plugins with Claude Code's plugin commands.
 ```
 
 After installation the following commands become available:
-`/ticket-init`, `/ticket-create`, `/ticket-check`, `/ticket-triage`, `/ticket-fix`, `/gardener`,
+`/ticket-init`, `/ticket-create`, `/ticket-check`, `/ticket-show`, `/ticket-triage`, `/ticket-fix`, `/gardener`,
 `/commit-session`, `/commit-all`, `/refine-loop`.
 
 ### Skills (APM)

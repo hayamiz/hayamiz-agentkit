@@ -13,6 +13,7 @@ tree and ride along with the code they describe.
 | `/ticket-create`     | Create a new numbered ticket under `<ticket-dir>/`.                                                                      |
 | `/grill-with-ticket` | Relentless one-question-at-a-time interview against an open ticket; crystallises decisions into `## Implementation Notes`. |
 | `/ticket-check`      | Read-only: list open tickets and their status.                                                                           |
+| `/ticket-show`       | Read-only: show one ticket (open or resolved) — frontmatter header plus body; long tickets get an outline with summaries, `--full` prints everything. |
 | `/ticket-triage`     | Classify each open ticket by complexity, mechanical-fix feasibility, and user input needed; recommends a fix strategy (in-place / worktree). |
 | `/ticket-fix`        | Implement mechanically-fixable tickets: trivial ones in place, non-trivial ones in isolated worktrees (source + tests only; the ticket stays main-resident) checked by an independent evaluator. On PASS the parent writes a `Review-state:` marker (`awaiting-review`, or `ready-to-apply` when review is skippable) into the main-tree ticket's `## Resolution`. Claims tickets with locks. Does not merge to your branch. |
 | `/ticket-review`     | **Human-only.** Review each `Review-state: awaiting-review` worktree fix (summary, impact, full diff, traceability, verification, risk — inline or as a Claude Artifact) and, on approval, rewrite the marker to `ready-to-apply`. Does not merge. |
@@ -26,6 +27,7 @@ Typical flow on a new project:
 /ticket-create "<title>"     # as needed
 /grill-with-ticket NNNN      # optional: stress-test the plan before fixing
 /ticket-check                # see state
+/ticket-show NNNN            # read one ticket
 /ticket-triage               # classify open tickets
 /ticket-fix                  # fix mechanically fixable ones (worktree fixes → Review-state: awaiting-review / ready-to-apply)
 /ticket-review               # human-review the awaiting-review worktree fixes → Review-state: ready-to-apply

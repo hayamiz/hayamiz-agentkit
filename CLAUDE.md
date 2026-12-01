@@ -69,8 +69,9 @@ apm_modules/            APM install output (gitignored)
 - `/commit-all` — commit every dirty file, similarly grouped (provided by the
   `commit` plugin).
 - `/ticket-init` / `/ticket-create` / `/grill-with-ticket` / `/ticket-check` /
-  `/ticket-triage` / `/ticket-fix` — file-based ticket workflow (provided by the
-  `ticket` plugin). See each skill's `SKILL.md` for details.
+  `/ticket-show` / `/ticket-triage` / `/ticket-fix` — file-based ticket
+  workflow (provided by the `ticket` plugin). See each skill's `SKILL.md` for
+  details.
 - `/gardener` — repo health audit. Reference checklists live in
   `plugins/gardener/*.md`.
 - `/refine-loop` — multi-round, multi-agent refinement session on a topic or
