@@ -74,6 +74,10 @@ apm_modules/            APM install output (gitignored)
   details.
 - `/gardener` — repo health audit. Reference checklists live in
   `plugins/gardener/*.md`.
+- `/gardener-full` — thorough pass: runs `/gardener`, applies approved fixes,
+  converts agent-facing prose into lints/tests, and keeps only text that wins a
+  pre-registered blinded ablation eval (`plugins/gardener/text-audit.md`).
+  Explicit-only and costly.
 - `/refine-loop` — multi-round, multi-agent refinement session on a topic or
   brief, bounded by rounds / deadline / token budget; writes
   `refine-loops/<date>-<slug>/` (provided by the `refine` plugin). Explicit-only

@@ -10,6 +10,8 @@ If the user provides a focus area via `$ARGUMENTS` (e.g., "docs", "best-practice
 
 Support files live at the plugin root (`../../`): `best-practices-checklist.md`, `security-checklist.md`, `self-update.md`.
 
+This skill reports and asks before changing anything. For a thorough pass that applies the fixes, converts agent-facing prose into lints/tests and keeps only text that wins a blinded ablation eval, the user can run `/gardener-full` (costly, explicit-only).
+
 ---
 
 ## 1. Documentation Sync Check

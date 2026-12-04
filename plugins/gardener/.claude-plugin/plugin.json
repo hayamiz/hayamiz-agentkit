@@ -1,7 +1,7 @@
 {
   "name": "gardener",
-  "description": "Audit and improve repository health — docs sync, best practices, security hygiene, skill extraction, and maintenance of its own support-file checklists",
-  "version": "0.2.0",
+  "description": "Audit and improve repository health — docs sync, best practices, security hygiene, skill extraction, and maintenance of its own support-file checklists; /gardener-full also applies fixes, turns agent-facing prose into lints/tests, and keeps only text that wins a blinded ablation eval",
+  "version": "0.3.0",
   "author": {
     "name": "Yuto Hayamizu"
   }
