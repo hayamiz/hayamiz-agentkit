@@ -1,0 +1,25 @@
+% Preamble for eq2svg.sh (XeLaTeX). eq2svg.sh defines \EQW \EQBODY \EQPT \EQNOTEPT \EQMAIN \EQMATH \EQCJK
+% \EQPRE on the command line; edit the project's copy of this file to change the look.
+\documentclass[border=4pt]{standalone}
+\usepackage{amsmath}
+\usepackage{varwidth}
+\usepackage{xcolor}
+\usepackage{unicode-math}
+\setmainfont{\EQMAIN-Regular.otf}[BoldFont=\EQMAIN-Bold.otf, ItalicFont=\EQMAIN-Italic.otf]
+\setmathfont{\EQMATH.otf}
+\usepackage{xeCJK}
+\setCJKmainfont{\EQCJK-Medium.otf}[BoldFont=\EQCJK-Bold.otf]
+\setCJKsansfont{\EQCJK-Medium.otf}[BoldFont=\EQCJK-Bold.otf]
+\definecolor{eqnote}{HTML}{595959}
+% a small grey note: \note{...};  a note under / over a term: \ub{term}{note}, \ob{term}{note}
+\newcommand{\note}[1]{{\fontsize{\EQNOTEPT}{\EQNOTEPT}\selectfont\color{eqnote}#1}}
+\newcommand{\ub}[2]{\underbrace{#1}_{\text{\note{#2}}}}
+\newcommand{\ob}[2]{\overbrace{#1}^{\text{\note{#2}}}}
+\ifx\EQPRE\empty\else\input{\EQPRE}\fi
+\begin{document}
+\fontsize{\EQPT}{\EQPT}\selectfont\relpenalty=10000 \binoppenalty=10000
+\begin{varwidth}{\EQW}
+\centering
+\input{\EQBODY}
+\end{varwidth}
+\end{document}

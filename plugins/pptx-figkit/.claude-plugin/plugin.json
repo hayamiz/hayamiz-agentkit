@@ -1,0 +1,8 @@
+{
+  "name": "pptx-figkit",
+  "description": "Draw editable PowerPoint figures with python-pptx that match an existing deck's template and theme (or a paper's column width): East Asian / Latin font pinning, text boxes sized from measured glyph widths, native charts, LibreOffice previews and PDF export, and equations as SVG.",
+  "version": "0.1.0",
+  "author": {
+    "name": "Yuto Hayamizu"
+  }
+}

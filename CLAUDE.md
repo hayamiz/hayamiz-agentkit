@@ -25,6 +25,7 @@ plugins/                Claude Code plugins, shipped via marketplace.json
   ticket/               File-based ticket workflow (init / create / grill / check / triage / fix).
   commit/               Session-aware git commit helpers (/commit-session, /commit-all).
   refine/               Multi-round, multi-agent idea refinement (/refine-loop).
+  pptx-figkit/          python-pptx figure kit matching an existing deck (/pptx-figkit).
 .claude-plugin/
   marketplace.json      Marketplace manifest listing plugins/* for Claude Code.
 apm.yml                 APM project manifest (this repo's own dependencies — skills only)
@@ -63,7 +64,8 @@ apm_modules/            APM install output (gitignored)
   for plugins. Then `/plugin install ticket@hayamiz-agentkit`,
   `/plugin install gardener@hayamiz-agentkit`,
   `/plugin install commit@hayamiz-agentkit`,
-  `/plugin install refine@hayamiz-agentkit`.
+  `/plugin install refine@hayamiz-agentkit`,
+  `/plugin install pptx-figkit@hayamiz-agentkit`.
 - `/commit-session` — commit only the files changed in the current session,
   grouped into semantically coherent commits (provided by the `commit` plugin).
 - `/commit-all` — commit every dirty file, similarly grouped (provided by the
@@ -82,6 +84,9 @@ apm_modules/            APM install output (gitignored)
   brief, bounded by rounds / deadline / token budget; writes
   `refine-loops/<date>-<slug>/` (provided by the `refine` plugin). Explicit-only
   and costly; see its `SKILL.md`.
+- `/pptx-figkit` — draw editable PowerPoint figures with python-pptx that match
+  an existing deck's template (or a paper's column width); the kit is copied
+  into the project (provided by the `pptx-figkit` plugin).
 
 ## Tickets
 

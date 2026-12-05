@@ -23,6 +23,11 @@
       "name": "refine",
       "source": "./plugins/refine",
       "description": "Multi-round, multi-agent idea refinement: /refine-loop iterates independent proposals, anonymized critique, synthesis, and a big-picture review until a round, deadline, or token-budget limit, then writes a self-contained conclusion document."
+    },
+    {
+      "name": "pptx-figkit",
+      "source": "./plugins/pptx-figkit",
+      "description": "Editable PowerPoint figures with python-pptx that match an existing deck (or a paper's column width): font pinning, measured text boxes, native charts, LibreOffice preview / PDF export, equations as SVG."
     }
   ]
 }
