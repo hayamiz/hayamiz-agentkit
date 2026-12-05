@@ -5,13 +5,13 @@ Copy this kit into the project (e.g. ``src/kit/``) and import it from the figure
     import sys; sys.path.insert(0, "src/kit")
     from figkit import *
     configure(template="src/kit/template.pptx")      # made once with: python3 figkit.py template DECK.pptx
-    prs, s = new_fig("Fig. 3 Overall architecture")
-    b = box(s, 1.0, 1.6, 3.0, 0.8, fill=tint(T.ACCENT_1, 0.6), text="Tracker", size=16, bold=True)
+    prs, s = new_fig("Fig. 1 Example")
+    b = box(s, 1.0, 1.6, 3.0, 0.8, fill=tint(T.ACCENT_1, 0.6), text="Component A", size=16, bold=True)
     t = tb(s, 1.0, 2.6, "line 1\\nline 2", size=14)       # one text box, several lines
     a = arrow(s, 4.0, 2.0, 6.0, 2.0)
-    group(s, [b, t, a], name="fig3")
-    save(prs, "pptx/fig3.pptx")                          # pins fonts before saving
-    render("pptx/fig3.pptx", "preview/fig3.png")         # LibreOffice preview
+    group(s, [b, t, a], name="fig1")
+    save(prs, "pptx/fig1.pptx")                          # pins fonts before saving
+    render("pptx/fig1.pptx", "preview/fig1.png")         # LibreOffice preview
 
 Coordinates and lengths are in the configured unit ("in" by default, or "mm" / "cm").
 CLI: python3 figkit.py {template,palette,render,pdf,check} ...  (see --help)

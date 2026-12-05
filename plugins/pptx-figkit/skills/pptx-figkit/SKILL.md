@@ -59,10 +59,10 @@ One figure per script. `build()` returns one group, so another script, or a comb
 import sys; sys.path.insert(0, "src/kit")
 from figkit import *
 configure(template="src/kit/template.pptx")          # unit="mm", latin=..., ea=..., lang=... as needed
-TITLE = "Fig. 3 Overall architecture"
+TITLE = "Fig. 1 Example"
 
 def build(s):
-    b = box(s, 1.0, 1.6, 3.0, 0.8, fill=tint(T.ACCENT_1, 0.6), text="Tracker", size=16, bold=True)
+    b = box(s, 1.0, 1.6, 3.0, 0.8, fill=tint(T.ACCENT_1, 0.6), text="Component A", size=16, bold=True)
     t = tb(s, 1.0, 2.6, "line 1\nline 2", size=14)   # one text box, several lines, autofit
     a = arrow(s, 4.0, 2.0, 6.0, 2.0)
     return group(s, [b, t, a], name=TITLE)
@@ -70,9 +70,9 @@ def build(s):
 if __name__ == "__main__":
     prs, s = new_fig(TITLE)                          # title=None: no title placeholder
     build(s)
-    out = save(prs, "pptx/fig3.pptx")                # pins fonts; never call prs.save()
+    out = save(prs, "pptx/fig1.pptx")                # pins fonts; never call prs.save()
     print(check(out))                                # {'fonts': [], 'textboxes': []} = pass
-    render(out, "preview/fig3.png")
+    render(out, "preview/fig1.png")
 ```
 
 The API, with full docstrings in `figkit.py`:
