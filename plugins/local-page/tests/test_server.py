@@ -2,13 +2,15 @@ import json
 import os
 import socket
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 
-from support import free_port, http, start_server, stop_server
+from support import free_port, http, next_event, open_stream, start_server, stop_server
 
 from local_page.inject import CLIENT_TAG
-from local_page.server import make_server
+from local_page.server import make_server, serve_daemon
 from local_page.store import Store
 
 
@@ -120,6 +122,111 @@ class ServerTest(unittest.TestCase):
             s.listen()
             with self.assertRaises(OSError):
                 make_server(Store(self.dir / "state2"), [port])
+
+
+class ReturnWaitEvents(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+        self.page = self.dir / "a.html"
+        self.page.write_text("<html><head><title>T</title></head></html>", encoding="utf-8")
+        self.server, self.base = start_server(self.dir / "state")
+        st, _, body = http("POST", self.base + "/_lp/api/pages", {"path": str(self.page)})
+        self.reg = json.loads(body)
+        api = self.base + "/_lp/api/pages/" + self.reg["id"]
+        self.ret, self.wait, self.events, self.db = api + "/return", api + "/wait", api + "/events", api + "/db"
+        self.closers = []
+
+    def tearDown(self):
+        for c in self.closers:
+            c()
+        stop_server(self.server)
+        self.tmp.cleanup()
+
+    def stream(self):
+        close, q = open_stream(self.events)
+        self.closers.append(close)
+        return q
+
+    def test_return_then_wait(self):
+        st, _, body = http("POST", self.ret, {"action": "return", "note": "n", "payload": {"k": 1}})
+        self.assertEqual((st, json.loads(body)), (200, {"round": 1}))
+        st, _, body = http("GET", self.wait + "?after=-1&timeout=1")
+        r = json.loads(body)
+        self.assertEqual(st, 200)
+        self.assertEqual({k: r[k] for k in ("format", "round", "action", "note", "skipped_unread")},
+                         {"format": "local-page/v1", "round": 1, "action": "return", "note": "n", "skipped_unread": 0})
+        self.assertEqual(r["payload"], {"k": 1})
+        self.assertEqual(r["db"], {})
+        self.assertEqual((r["page"], r["path"]), ("T", str(self.page.resolve())))
+        self.assertTrue(r["url"].startswith("http://localhost:"))
+        self.assertRegex(r["returned_at"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d[+-]\d\d:\d\d$")
+
+    def test_wait_timeout_204(self):
+        st, h, _ = http("GET", self.wait + "?after=-1&timeout=1")
+        self.assertEqual((st, h.get("x-local-page-round")), (204, "0"))
+
+    def test_two_waiters_both_get_it(self):
+        out = []
+
+        def waiter():
+            out.append(http("GET", self.wait + "?after=-1&timeout=5"))
+        ts = [threading.Thread(target=waiter) for _ in range(2)]
+        for t in ts:
+            t.start()
+        time.sleep(0.5)
+        http("POST", self.ret, {"action": "approve", "note": "", "payload": None})
+        for t in ts:
+            t.join(10)
+        self.assertEqual([(st, json.loads(b)["round"]) for st, _, b in out], [(200, 1), (200, 1)])
+
+    def test_bad_action_400(self):
+        self.assertEqual(http("POST", self.ret, {"action": "maybe"})[0], 400)
+
+    def test_events_reload_db_state(self):
+        http("GET", self.reg["url"])
+        q = self.stream()
+        self.assertIsNotNone(next_event(q, "state"))
+        t = time.time() + 100
+        os.utime(str(self.page), (t, t))
+        self.assertIsNotNone(next_event(q, "reload"))
+        http("PUT", self.db + "/decisions/D1", {"v": 1})
+        ev = next_event(q, "db")
+        self.assertEqual((ev["collection"], ev["changes"][0]["type"], ev["changes"][0]["id"]), ("decisions", "added", "D1"))
+        threading.Thread(target=lambda: http("GET", self.wait + "?timeout=3"), daemon=True).start()
+        self.assertIsNotNone(next_event(q, "state", where=lambda d: d["waiting"] is True))
+
+    def test_tabs_counted(self):
+        q = self.stream()
+        next_event(q, "state")
+        st, _, body = http("POST", self.base + "/_lp/api/pages", {"path": str(self.page)})
+        self.assertEqual(json.loads(body)["tabs"], 1)
+
+    def test_no_reload_for_missing_file(self):
+        http("GET", self.reg["url"])
+        q = self.stream()
+        next_event(q, "state")
+        self.page.unlink()
+        self.assertIsNone(next_event(q, "reload", timeout=2.0))
+
+
+class DaemonTest(unittest.TestCase):
+    def test_serve_daemon_idle_exit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, port = Path(tmp), free_port()
+            th = threading.Thread(target=serve_daemon, args=(root, [port]), kwargs={"idle_seconds": 1})
+            th.start()
+            end = time.time() + 3
+            info = None
+            while time.time() < end and not info:
+                try:
+                    info = json.loads((root / "daemon.json").read_text())
+                except (OSError, ValueError):
+                    time.sleep(0.05)
+            self.assertEqual(info["port"], port)
+            th.join(5)
+            self.assertFalse(th.is_alive())
+            self.assertFalse((root / "daemon.json").exists())
 
 
 if __name__ == "__main__":

@@ -1,10 +1,11 @@
-"""The daemon's HTTP server: pages, assets, the db stand-in API and registration."""
+"""The daemon's HTTP server: pages, assets, the db stand-in API, return/wait and live events."""
 import html
 import json
 import os
 import queue
 import re
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -12,7 +13,7 @@ from urllib.parse import quote, unquote, urlsplit
 
 from . import __version__
 from .inject import inject
-from .store import SAFE_ID, Store
+from .store import SAFE_ID, Store, now_iso, read_json, write_json
 
 CLIENT_JS = Path(__file__).resolve().parent / "client.js"
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "[::1]"}
@@ -26,6 +27,8 @@ ASSET_TYPES = {
 
 _PAGE = re.compile(r"^/p/([^/]+)/(.+)$")
 _API_PAGE = re.compile(r"^/_lp/api/pages/([^/]+)(/.*)?$")
+WAIT_GRACE = 5.0     # a page still counts as "Claude is waiting" this long after a wait request ends
+PING_EVERY = 15.0
 
 
 class EventHub:
@@ -57,21 +60,74 @@ class EventHub:
         with self.lock:
             return len(self.subs.get(pid, []))
 
+    def pids(self) -> List[str]:
+        with self.lock:
+            return [pid for pid, lst in self.subs.items() if lst]
+
+    def close_all(self) -> None:
+        with self.lock:
+            lst = [q for qs in self.subs.values() for q in qs]
+        for q in lst:
+            q.put((None, None))
+
 
 class LocalPageServer(ThreadingHTTPServer):
     daemon_threads = True
 
     def __init__(self, addr, store: Store):
+        self.closed = threading.Event()  # set before binding: a failed bind calls server_close()
+        self.hub = EventHub()
         super().__init__(addr, Handler)
         self.store = store
-        self.hub = EventHub()
         self.port = self.server_address[1]
+        self.cond = threading.Condition()
+        self.waiters = {}       # type: Dict[str, int]
+        self.wait_ended = {}    # type: Dict[str, float]
+        self.served_mtime = {}  # type: Dict[str, int]
+        self.last_request = time.time()
+        threading.Thread(target=self._watch, daemon=True).start()
+
+    def server_close(self):
+        self.closed.set()
+        self.hub.close_all()
+        super().server_close()
+
+    def any_waiter(self) -> bool:
+        with self.cond:
+            return any(self.waiters.values())
+
+    def state(self, pid: str) -> dict:
+        last = self.store.last_result(pid)
+        return {"waiting": self.is_waiting(pid), "round": self.store.current_round(pid),
+                "last_action": last and last.get("action"), "last_returned_at": last and last.get("returned_at")}
+
+    def _watch(self):
+        """Every second: reload tabs whose page file changed since it was served; report waiting changes."""
+        shown = {}  # type: Dict[str, bool]
+        while not self.closed.wait(1.0):
+            for pid in self.hub.pids():
+                meta = self.store.meta(pid)
+                if not meta:
+                    continue
+                try:
+                    mtime = os.stat(meta["path"]).st_mtime_ns
+                except OSError:
+                    mtime = None
+                served = self.served_mtime.get(pid)
+                if mtime is not None and served is not None and mtime != served:
+                    self.served_mtime[pid] = mtime
+                    self.hub.publish(pid, "reload", {})
+                waiting = self.is_waiting(pid)
+                if shown.get(pid) != waiting:
+                    shown[pid] = waiting
+                    self.hub.publish(pid, "state", self.state(pid))
 
     def page_url(self, meta: dict) -> str:
         return "http://localhost:%d/p/%s/%s" % (self.port, meta["id"], quote(Path(meta["path"]).name))
 
     def is_waiting(self, pid: str) -> bool:
-        return False
+        with self.cond:
+            return self.waiters.get(pid, 0) > 0 or time.time() - self.wait_ended.get(pid, 0) < WAIT_GRACE
 
 
 def make_server(store: Store, ports: List[int]) -> LocalPageServer:
@@ -125,6 +181,7 @@ class Handler(BaseHTTPRequestHandler):
         return origin is None or origin == "http://" + (self.headers.get("Host") or "")
 
     def _dispatch(self):
+        self.server.last_request = time.time()
         if not self._host_ok():
             return self._error(403, "forbidden host")
         if self.command in ("POST", "PUT", "DELETE") and not self._origin_ok():
@@ -171,7 +228,86 @@ class Handler(BaseHTTPRequestHandler):
         parts = rest.strip("/").split("/") if rest.strip("/") else []
         if parts and parts[0] == "db":
             return self.db_api(method, meta["id"], parts[1:])
+        if parts == ["return"] and method == "POST":
+            return self.do_return(meta)
+        if parts == ["wait"] and method == "GET":
+            return self.do_wait(meta["id"])
+        if parts == ["events"] and method == "GET":
+            return self.do_events(meta["id"])
         return self._error(404, "not found")
+
+    def _query(self) -> Dict[str, str]:
+        from urllib.parse import parse_qs
+        return {k: v[-1] for k, v in parse_qs(urlsplit(self.path).query).items()}
+
+    def do_return(self, meta: dict):
+        body = self._body() or {}
+        action = body.get("action")
+        if action not in ("return", "approve"):
+            return self._error(400, "action must be return or approve")
+        srv, pid = self.server, meta["id"]
+        result = {
+            "format": "local-page/v1", "page": meta["title"], "path": meta["path"], "url": srv.page_url(meta),
+            "action": action, "note": str(body.get("note") or ""), "returned_at": now_iso(), "skipped_unread": 0,
+            "payload": body.get("payload"), "db": srv.store.db_dump(pid),
+        }
+        rnd = srv.store.add_result(pid, result)
+        with srv.cond:
+            srv.cond.notify_all()
+        srv.hub.publish(pid, "state", srv.state(pid))
+        return self._json(200, {"round": rnd})
+
+    def do_wait(self, pid: str):
+        q = self._query()
+        after = int(q.get("after", "-1"))
+        timeout = min(max(float(q.get("timeout", "50")), 0.0), 55.0)
+        srv, store = self.server, self.server.store
+        deadline = time.time() + timeout
+        with srv.cond:
+            srv.waiters[pid] = srv.waiters.get(pid, 0) + 1
+            try:
+                result = store.take_result(pid, after) if after < 0 else None
+                if result is None and after < 0:
+                    after = store.current_round(pid)  # every waiter from now on gets the next round
+                while result is None:
+                    result = store.take_result(pid, after)
+                    remaining = deadline - time.time()
+                    if result is not None or remaining <= 0:
+                        break
+                    srv.cond.wait(remaining)
+            finally:
+                srv.waiters[pid] -= 1
+                srv.wait_ended[pid] = time.time()
+        if result is None:
+            return self._send(204, headers={"X-Local-Page-Round": str(store.current_round(pid))})
+        return self._json(200, result)
+
+    def do_events(self, pid: str):
+        srv = self.server
+        q = srv.hub.subscribe(pid)
+        self.close_connection = True
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            q.put(("state", srv.state(pid)))
+            while True:
+                try:
+                    event, data = q.get(timeout=PING_EVERY)
+                except queue.Empty:
+                    self.wfile.write(b": ping\n\n")
+                    self.wfile.flush()
+                    continue
+                if event is None:
+                    break
+                msg = "event: %s\ndata: %s\n\n" % (event, json.dumps(data, ensure_ascii=False))
+                self.wfile.write(msg.encode("utf-8"))
+                self.wfile.flush()
+        except OSError:
+            pass
+        finally:
+            srv.hub.unsubscribe(pid, q)
 
     def page_info(self, page: dict) -> dict:
         page = dict(page)
@@ -196,6 +332,7 @@ class Handler(BaseHTTPRequestHandler):
         page = Path(meta["path"])
         if rest == page.name:
             try:
+                self.server.served_mtime[pid] = os.stat(str(page)).st_mtime_ns
                 text = page.read_bytes().decode("utf-8", errors="replace")
             except OSError:
                 return self._send(404, ("Page file not found: %s\n" % page).encode("utf-8"))
@@ -251,3 +388,38 @@ class Handler(BaseHTTPRequestHandler):
                 "<h1>local pages</h1><table><tr><th>Page</th><th>File</th><th>State</th><th>Last return</th></tr>%s</table>"
                 % "".join(rows))
         return self._send(200, body.encode("utf-8"), "text/html; charset=utf-8")
+
+
+def serve_daemon(root: Path, ports: List[int], idle_seconds: float = 12 * 3600) -> int:
+    """Run the daemon until /_lp/api/stop or until idle; record its port in root/daemon.json."""
+    root = Path(root)
+    store = Store(root)
+    server = make_server(store, ports)
+    info = root / "daemon.json"
+    write_json(info, {"port": server.port, "pid": os.getpid(), "version": __version__})
+    stop = threading.Event()
+
+    def housekeeping():
+        last_prune = 0.0
+        while not stop.wait(min(1.0, idle_seconds)):
+            now = time.time()
+            if now - last_prune > 3600:
+                store.prune(now)
+                last_prune = now
+            if now - server.last_request > idle_seconds and not server.any_waiter():
+                server.shutdown()
+                return
+
+    threading.Thread(target=housekeeping, daemon=True).start()
+    try:
+        server.serve_forever(poll_interval=0.2)
+    finally:
+        stop.set()
+        server.server_close()
+        current = read_json(info) or {}
+        if current.get("pid") == os.getpid():
+            try:
+                info.unlink()
+            except OSError:
+                pass
+    return 0
