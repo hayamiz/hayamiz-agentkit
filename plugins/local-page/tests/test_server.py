@@ -6,6 +6,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from support import free_port, http, next_event, open_stream, start_server, stop_server
 
@@ -30,13 +31,14 @@ class ServerTest(unittest.TestCase):
         os.symlink(str(self.dir / "outside.png"), str(self.pages / "link-out.png"))
         self.server, self.base = start_server(self.dir / "state")
         self.port = self.server.port
+        self.auth = {"X-Local-Page-Token": self.server.token}
 
     def tearDown(self):
         stop_server(self.server)
         self.tmp.cleanup()
 
     def register(self, path, **kw):
-        st, _, body = http("POST", self.base + "/_lp/api/pages", dict({"path": str(path)}, **kw))
+        st, _, body = http("POST", self.base + "/_lp/api/pages", dict({"path": str(path)}, **kw), self.auth)
         self.assertEqual(st, 200, body)
         return json.loads(body)
 
@@ -47,7 +49,10 @@ class ServerTest(unittest.TestCase):
         st, h, body = http("GET", reg["url"])
         self.assertEqual(st, 200)
         self.assertEqual(h["content-type"], "text/html; charset=utf-8")
-        self.assertIn("<head>" + CLIENT_TAG + "<title>", body.decode("utf-8"))
+        mtime = os.stat(str(self.page)).st_mtime_ns
+        tag = '<script src="/_lp/client.js" data-mtime="%d"></script>' % mtime
+        self.assertTrue(CLIENT_TAG.startswith('<script src="/_lp/client.js"'))
+        self.assertIn("<head>" + tag + "<title>", body.decode("utf-8"))
 
     def test_serves_non_ascii_name(self):
         p = self.pages / "判断 シート.html"
@@ -101,7 +106,7 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(http("PUT", db_url + "/D2", [1, 2])[0], 400)
 
     def test_register_unknown_file_400(self):
-        st, _, _ = http("POST", self.base + "/_lp/api/pages", {"path": str(self.dir / "nope.html")})
+        st, _, _ = http("POST", self.base + "/_lp/api/pages", {"path": str(self.dir / "nope.html")}, self.auth)
         self.assertEqual(st, 400)
 
     def test_index_lists_pages(self):
@@ -111,6 +116,16 @@ class ServerTest(unittest.TestCase):
         text = body.decode("utf-8")
         self.assertIn("Review A", text)
         self.assertIn("/p/%s/a.html" % reg["id"], text)
+
+    def test_register_needs_token(self):
+        url, body = self.base + "/_lp/api/pages", {"path": str(self.page)}
+        self.assertEqual(http("POST", url, body)[0], 403)
+        self.assertEqual(http("POST", url, body, {"X-Local-Page-Token": "wrong"})[0], 403)
+        self.assertEqual(http("POST", url, body, self.auth)[0], 200)
+
+    def test_stop_needs_token(self):
+        self.assertEqual(http("POST", self.base + "/_lp/api/stop")[0], 403)
+        self.assertEqual(http("GET", self.base + "/_lp/api/health")[0], 200)
 
     def test_binds_loopback_only(self):
         self.assertEqual(self.server.server_address[0], "127.0.0.1")
@@ -131,7 +146,8 @@ class ReturnWaitEvents(unittest.TestCase):
         self.page = self.dir / "a.html"
         self.page.write_text("<html><head><title>T</title></head></html>", encoding="utf-8")
         self.server, self.base = start_server(self.dir / "state")
-        st, _, body = http("POST", self.base + "/_lp/api/pages", {"path": str(self.page)})
+        self.auth = {"X-Local-Page-Token": self.server.token}
+        st, _, body = http("POST", self.base + "/_lp/api/pages", {"path": str(self.page)}, self.auth)
         self.reg = json.loads(body)
         api = self.base + "/_lp/api/pages/" + self.reg["id"]
         self.ret, self.wait, self.events, self.db = api + "/return", api + "/wait", api + "/events", api + "/db"
@@ -166,6 +182,18 @@ class ReturnWaitEvents(unittest.TestCase):
         st, h, _ = http("GET", self.wait + "?after=-1&timeout=1")
         self.assertEqual((st, h.get("x-local-page-round")), (204, "0"))
 
+    def test_204_round_is_the_round_waited_past(self):
+        # A return that lands just after the wait gives up (outside the server's lock) must not be skipped:
+        # the 204 names the round the wait covered, so the CLI's next poll still gets the new one.
+        srv, store = self.server, self.server.store
+        real = store.current_round
+
+        def racing(pid):
+            return real(pid) + (0 if srv.cond._is_owned() else 1)
+        with mock.patch.object(store, "current_round", side_effect=racing):
+            st, h, _ = http("GET", self.wait + "?after=-1&timeout=0")
+        self.assertEqual((st, h.get("x-local-page-round")), (204, "0"))
+
     def test_two_waiters_both_get_it(self):
         out = []
 
@@ -196,11 +224,49 @@ class ReturnWaitEvents(unittest.TestCase):
         threading.Thread(target=lambda: http("GET", self.wait + "?timeout=3"), daemon=True).start()
         self.assertIsNotNone(next_event(q, "state", where=lambda d: d["waiting"] is True))
 
+    def test_state_carries_mtime_after_restart(self):
+        http("GET", self.reg["url"])
+        stop_server(self.server)
+        t = time.time() + 100
+        os.utime(str(self.page), (t, t))
+        self.server, self.base = start_server(self.dir / "state")
+        api = self.base + "/_lp/api/pages/" + self.reg["id"]
+        close, q = open_stream(api + "/events")
+        self.closers.append(close)
+        st = next_event(q, "state")
+        self.assertEqual(st["mtime"], str(os.stat(str(self.page)).st_mtime_ns))
+
+    def test_reload_carries_mtime(self):
+        q = self.stream()
+        next_event(q, "state")
+        t = time.time() + 100
+        os.utime(str(self.page), (t, t))
+        ev = next_event(q, "reload")
+        self.assertEqual(ev, {"mtime": str(os.stat(str(self.page)).st_mtime_ns)})
+
     def test_tabs_counted(self):
         q = self.stream()
         next_event(q, "state")
-        st, _, body = http("POST", self.base + "/_lp/api/pages", {"path": str(self.page)})
+        st, _, body = http("POST", self.base + "/_lp/api/pages", {"path": str(self.page)}, self.auth)
         self.assertEqual(json.loads(body)["tabs"], 1)
+
+    def tabs(self):
+        return json.loads(http("POST", self.base + "/_lp/api/pages", {"path": str(self.page)}, self.auth)[2])["tabs"]
+
+    def test_hidden_tab_heartbeat_counts(self):
+        tab = self.base + "/_lp/api/pages/%s/tab" % self.reg["id"]
+        self.assertEqual(http("POST", tab, {"tab": "a"})[0], 204)
+        self.assertEqual(self.tabs(), 1)
+        self.assertEqual(http("POST", tab, {"tab": "a", "gone": True})[0], 204)
+        self.assertEqual(self.tabs(), 0)
+
+    def test_gone_closes_the_tab_stream(self):
+        close, q = open_stream(self.events + "?tab=b")
+        self.closers.append(close)
+        next_event(q, "state")
+        self.assertEqual(self.tabs(), 1)
+        http("POST", self.base + "/_lp/api/pages/%s/tab" % self.reg["id"], {"tab": "b", "gone": True})
+        self.assertEqual(self.tabs(), 0)
 
     def test_no_reload_for_missing_file(self):
         http("GET", self.reg["url"])
@@ -224,6 +290,8 @@ class DaemonTest(unittest.TestCase):
                 except (OSError, ValueError):
                     time.sleep(0.05)
             self.assertEqual(info["port"], port)
+            self.assertGreaterEqual(len(info.get("token", "")), 16)
+            self.assertEqual((root / "daemon.json").stat().st_mode & 0o077, 0)
             th.join(5)
             self.assertFalse(th.is_alive())
             self.assertFalse((root / "daemon.json").exists())

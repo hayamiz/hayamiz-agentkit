@@ -1,9 +1,11 @@
 """The daemon's HTTP server: pages, assets, the db stand-in API, return/wait and live events."""
+import hmac
 import html
 import json
 import os
 import queue
 import re
+import secrets
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -12,7 +14,7 @@ from typing import Any, Dict, List, Optional
 from urllib.parse import quote, unquote, urlsplit
 
 from . import __version__
-from .inject import inject
+from .inject import CLIENT_TAG, inject
 from .store import SAFE_ID, Store, now_iso, read_json, write_json
 
 CLIENT_JS = Path(__file__).resolve().parent / "client.js"
@@ -29,6 +31,7 @@ _PAGE = re.compile(r"^/p/([^/]+)/(.+)$")
 _API_PAGE = re.compile(r"^/_lp/api/pages/([^/]+)(/.*)?$")
 WAIT_GRACE = 5.0     # a page still counts as "Claude is waiting" this long after a wait request ends
 PING_EVERY = 15.0
+TAB_TTL = 150.0      # a hidden tab (no event stream) still counts as open this long after its last heartbeat
 
 
 class EventHub:
@@ -36,12 +39,14 @@ class EventHub:
 
     def __init__(self):
         self.lock = threading.Lock()
-        self.subs = {}  # type: Dict[str, List[queue.Queue]]
+        self.subs = {}    # type: Dict[str, List[queue.Queue]]
+        self.tab_of = {}  # type: Dict[queue.Queue, str]
 
-    def subscribe(self, pid: str) -> "queue.Queue":
+    def subscribe(self, pid: str, tab: Optional[str] = None) -> "queue.Queue":
         q = queue.Queue()
         with self.lock:
             self.subs.setdefault(pid, []).append(q)
+            self.tab_of[q] = tab or "stream-%d" % id(q)
         return q
 
     def unsubscribe(self, pid: str, q: "queue.Queue") -> None:
@@ -49,6 +54,17 @@ class EventHub:
             lst = self.subs.get(pid, [])
             if q in lst:
                 lst.remove(q)
+            self.tab_of.pop(q, None)
+
+    def tabs(self, pid: str) -> set:
+        with self.lock:
+            return {self.tab_of[q] for q in self.subs.get(pid, [])}
+
+    def close_tab(self, pid: str, tab: str) -> None:
+        with self.lock:
+            lst = [q for q in self.subs.get(pid, []) if self.tab_of.get(q) == tab]
+        for q in lst:
+            q.put((None, None))
 
     def publish(self, pid: str, event: str, data: dict) -> None:
         with self.lock:
@@ -80,10 +96,12 @@ class LocalPageServer(ThreadingHTTPServer):
         super().__init__(addr, Handler)
         self.store = store
         self.port = self.server_address[1]
+        self.token = secrets.token_urlsafe(24)  # in daemon.json (mode 0600): only the CLI may register or stop
         self.cond = threading.Condition()
         self.waiters = {}       # type: Dict[str, int]
         self.wait_ended = {}    # type: Dict[str, float]
-        self.served_mtime = {}  # type: Dict[str, int]
+        self.seen_mtime = {}    # type: Dict[str, int]  page file mtime last reported to its tabs
+        self.tab_seen = {}      # type: Dict[str, Dict[str, float]]  heartbeats of hidden tabs
         self.last_request = time.time()
         threading.Thread(target=self._watch, daemon=True).start()
 
@@ -96,31 +114,43 @@ class LocalPageServer(ThreadingHTTPServer):
         with self.cond:
             return any(self.waiters.values())
 
+    def file_mtime(self, pid: str) -> Optional[int]:
+        meta = self.store.meta(pid)
+        try:
+            return os.stat(meta["path"]).st_mtime_ns if meta else None
+        except OSError:
+            return None
+
     def state(self, pid: str) -> dict:
+        """The page's state for its tabs; "mtime" (a string: too long for a JS number) lets a tab that
+        reconnects, e.g. after a daemon restart, see that the file changed since it loaded it."""
         last = self.store.last_result(pid)
+        mtime = self.file_mtime(pid)
         return {"waiting": self.is_waiting(pid), "round": self.store.current_round(pid),
-                "last_action": last and last.get("action"), "last_returned_at": last and last.get("returned_at")}
+                "last_action": last and last.get("action"), "last_returned_at": last and last.get("returned_at"),
+                "mtime": None if mtime is None else str(mtime)}
 
     def _watch(self):
-        """Every second: reload tabs whose page file changed since it was served; report waiting changes."""
+        """Every second: tell the tabs of a page when its file changed (not when it is gone); report waiting changes."""
         shown = {}  # type: Dict[str, bool]
         while not self.closed.wait(1.0):
             for pid in self.hub.pids():
-                meta = self.store.meta(pid)
-                if not meta:
-                    continue
-                try:
-                    mtime = os.stat(meta["path"]).st_mtime_ns
-                except OSError:
-                    mtime = None
-                served = self.served_mtime.get(pid)
-                if mtime is not None and served is not None and mtime != served:
-                    self.served_mtime[pid] = mtime
-                    self.hub.publish(pid, "reload", {})
+                mtime = self.file_mtime(pid)
+                seen = self.seen_mtime.get(pid)
+                if mtime is not None and seen is not None and mtime != seen:
+                    self.seen_mtime[pid] = mtime
+                    self.hub.publish(pid, "reload", {"mtime": str(mtime)})
                 waiting = self.is_waiting(pid)
                 if shown.get(pid) != waiting:
                     shown[pid] = waiting
                     self.hub.publish(pid, "state", self.state(pid))
+
+    def tab_count(self, pid: str) -> int:
+        """Open tabs of the page: those with an event stream, and hidden ones that sent a heartbeat lately."""
+        now = time.time()
+        with self.cond:
+            fresh = {t for t, ts in self.tab_seen.get(pid, {}).items() if now - ts < TAB_TTL}
+        return len(self.hub.tabs(pid) | fresh)
 
     def page_url(self, meta: dict) -> str:
         return "http://localhost:%d/p/%s/%s" % (self.port, meta["id"], quote(Path(meta["path"]).name))
@@ -180,6 +210,9 @@ class Handler(BaseHTTPRequestHandler):
         origin = self.headers.get("Origin")
         return origin is None or origin == "http://" + (self.headers.get("Host") or "")
 
+    def _token_ok(self) -> bool:
+        return hmac.compare_digest(self.headers.get("X-Local-Page-Token") or "", self.server.token)
+
     def _dispatch(self):
         self.server.last_request = time.time()
         if not self._host_ok():
@@ -208,8 +241,12 @@ class Handler(BaseHTTPRequestHandler):
             if method == "GET":
                 return self._json(200, {"pages": [self.page_info(p) for p in self.server.store.pages()]})
             if method == "POST":
+                if not self._token_ok():
+                    return self._error(403, "token required")
                 return self.register()
         if method == "POST" and path == "/_lp/api/stop":
+            if not self._token_ok():
+                return self._error(403, "token required")
             self._send(204)
             threading.Thread(target=self.server.shutdown, daemon=True).start()
             return None
@@ -234,6 +271,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.do_wait(meta["id"])
         if parts == ["events"] and method == "GET":
             return self.do_events(meta["id"])
+        if parts == ["tab"] and method == "POST":
+            return self.do_tab(meta["id"])
         return self._error(404, "not found")
 
     def _query(self) -> Dict[str, str]:
@@ -279,12 +318,16 @@ class Handler(BaseHTTPRequestHandler):
                 srv.waiters[pid] -= 1
                 srv.wait_ended[pid] = time.time()
         if result is None:
-            return self._send(204, headers={"X-Local-Page-Round": str(store.current_round(pid))})
+            # the round this wait covered, fixed under the lock: a return landing after it is the next poll's
+            return self._send(204, headers={"X-Local-Page-Round": str(after)})
         return self._json(200, result)
 
     def do_events(self, pid: str):
         srv = self.server
-        q = srv.hub.subscribe(pid)
+        mtime = srv.file_mtime(pid)
+        if mtime is not None:
+            srv.seen_mtime.setdefault(pid, mtime)
+        q = srv.hub.subscribe(pid, self._query().get("tab"))
         self.close_connection = True
         try:
             self.send_response(200)
@@ -309,11 +352,34 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             srv.hub.unsubscribe(pid, q)
 
+    def do_tab(self, pid: str):
+        """A tab's heartbeat while it is hidden (it closes its event stream then), or its goodbye when it unloads."""
+        body = self._body() or {}
+        tab = str(body.get("tab") or "")
+        if not SAFE_ID.match(tab):
+            return self._error(400, "bad tab id")
+        srv = self.server
+        with srv.cond:
+            seen = srv.tab_seen.setdefault(pid, {})
+            now = time.time()
+            for t in [t for t, ts in seen.items() if now - ts >= TAB_TTL]:
+                del seen[t]
+            if body.get("gone"):
+                seen.pop(tab, None)
+            else:
+                seen[tab] = now
+        if body.get("gone"):
+            srv.hub.close_tab(pid, tab)
+            end = time.time() + 1.0  # let the closed stream unregister, so the next count is right
+            while tab in srv.hub.tabs(pid) and time.time() < end:
+                time.sleep(0.01)
+        return self._send(204)
+
     def page_info(self, page: dict) -> dict:
         page = dict(page)
         page["url"] = self.server.page_url(page)
         page["waiting"] = self.server.is_waiting(page["id"])
-        page["tabs"] = self.server.hub.count(page["id"])
+        page["tabs"] = self.server.tab_count(page["id"])
         return page
 
     def register(self):
@@ -323,7 +389,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._error(400, "no such file: %s" % body.get("path"))
         meta = self.server.store.register(p, body.get("title") or None, bool(body.get("fresh")))
         return self._json(200, {"id": meta["id"], "url": self.server.page_url(meta),
-                                "tabs": self.server.hub.count(meta["id"])})
+                                "tabs": self.server.tab_count(meta["id"])})
 
     def serve_page(self, pid: str, rest: str):
         meta = self.server.store.meta(pid)
@@ -332,11 +398,12 @@ class Handler(BaseHTTPRequestHandler):
         page = Path(meta["path"])
         if rest == page.name:
             try:
-                self.server.served_mtime[pid] = os.stat(str(page)).st_mtime_ns
+                mtime = os.stat(str(page)).st_mtime_ns
                 text = page.read_bytes().decode("utf-8", errors="replace")
             except OSError:
                 return self._send(404, ("Page file not found: %s\n" % page).encode("utf-8"))
-            return self._send(200, inject(text).encode("utf-8"), "text/html; charset=utf-8")
+            tag = CLIENT_TAG.replace("></script>", ' data-mtime="%d"></script>' % mtime)
+            return self._send(200, inject(text, tag).encode("utf-8"), "text/html; charset=utf-8")
         parts = rest.split("/")
         if any(not c or c.startswith(".") for c in parts):
             return self._error(404, "not found")
@@ -396,7 +463,7 @@ def serve_daemon(root: Path, ports: List[int], idle_seconds: float = 12 * 3600) 
     store = Store(root)
     server = make_server(store, ports)
     info = root / "daemon.json"
-    write_json(info, {"port": server.port, "pid": os.getpid(), "version": __version__})
+    write_json(info, {"port": server.port, "pid": os.getpid(), "version": __version__, "token": server.token})
     stop = threading.Event()
 
     def housekeeping():

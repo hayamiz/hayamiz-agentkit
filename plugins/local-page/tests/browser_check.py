@@ -34,9 +34,12 @@ def free_port():
         return s.getsockname()[1]
 
 
-def call(method, url, body=None):
+def call(method, url, body=None, token=None):
     data = json.dumps(body).encode("utf-8") if body is not None else None
-    req = urllib.request.Request(url, data=data, method=method, headers={"Content-Type": "application/json"})
+    headers = {"Content-Type": "application/json"}
+    if token:
+        headers["X-Local-Page-Token"] = token
+    req = urllib.request.Request(url, data=data, method=method, headers=headers)
     with urllib.request.urlopen(req, timeout=10) as resp:
         raw = resp.read()
         return json.loads(raw) if raw else None
@@ -58,7 +61,15 @@ def js_true(page, expr, timeout):
     return poll(lambda: page.evaluate(expr), timeout)
 
 
-def run_checks(pw, env, page_file, base, reg, shots):
+HIDE = """Object.defineProperty(document, 'visibilityState', {value: 'hidden', configurable: true});
+Object.defineProperty(document, 'hidden', {value: true, configurable: true});
+document.dispatchEvent(new Event('visibilitychange'));"""
+SHOW = """Object.defineProperty(document, 'visibilityState', {value: 'visible', configurable: true});
+Object.defineProperty(document, 'hidden', {value: false, configurable: true});
+document.dispatchEvent(new Event('visibilitychange'));"""
+
+
+def run_checks(pw, env, page_file, base, reg, shots, daemon):
     api = base + "/_lp/api/pages/" + reg["id"]
     url = reg["url"]
 
@@ -174,7 +185,72 @@ def run_checks(pw, env, page_file, base, reg, shots):
         check("7 the bar fits at 390 px and no page errors", fits and not errors, "fits=%s errors=%s" % (fits, errors[:3]))
     except Exception as e:
         check("7 the bar fits at 390 px and no page errors", False, e)
+
+    # 8: the daemon restarts and the page changes meanwhile: the open tab still reloads itself
+    try:
+        pg.evaluate("window.__lpMark = 1")
+        daemon.restart(lambda: open(str(page_file), "a", encoding="utf-8").write("\n<!-- edited while down -->\n"))
+        reloaded = js_true(pg, "window.__lpMark === undefined && document.readyState === 'complete'", 15)
+        check("8 the tab reloads after a daemon restart", reloaded)
+    except Exception as e:
+        check("8 the tab reloads after a daemon restart", False, e)
+
+    # 9: seven tabs, each hidden when the next opens (as when switching tabs): the seventh still loads and returns,
+    #    and the hidden ones still count as open tabs
+    tabs = []
+    try:
+        pg.evaluate(HIDE)
+        for i in range(7):
+            t = ctx.new_page()
+            t.goto(url, timeout=10000)
+            t.wait_for_selector("#lp-bar", timeout=10000)
+            tabs.append(t)
+            if i < 6:
+                t.evaluate(HIDE)
+        last = tabs[-1]
+        js_true(last, DB_OK, 10)
+        last.click("#lp-return")
+        sent = js_true(last, "/返しました|Returned/.test(document.getElementById('lp-status').textContent)", 10)
+        count = [p for p in call("GET", base + "/_lp/api/pages")["pages"] if p["id"] == reg["id"]][0]["tabs"]
+        tabs[0].evaluate(SHOW)
+        back = js_true(tabs[0], "window.localPage.connected === true", 10)
+        check("9 seven tabs: the seventh loads and returns; hidden tabs still count",
+              sent and count >= 8 and back, "sent=%s tabs=%s reconnected=%s" % (sent, count, back))
+    except Exception as e:
+        check("9 seven tabs: the seventh loads and returns; hidden tabs still count", False, e)
+    for t in tabs:
+        t.close()
     browser.close()
+
+
+class Daemon:
+    """The daemon under test, run directly with `local-page _serve`."""
+
+    def __init__(self, env, base, state):
+        self.env, self.base, self.state, self.proc = env, base, state, None
+
+    def token(self):
+        return json.loads((self.state / "daemon.json").read_text())["token"]
+
+    def start(self):
+        self.proc = subprocess.Popen([sys.executable, str(ENTRY), "_serve"], env=self.env,
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return poll(lambda: call("GET", self.base + "/_lp/api/health") and (self.state / "daemon.json").exists(), 5)
+
+    def stop(self):
+        try:
+            call("POST", self.base + "/_lp/api/stop", token=self.token())
+        except Exception:
+            pass
+        try:
+            self.proc.wait(5)
+        except subprocess.TimeoutExpired:
+            self.proc.kill()
+
+    def restart(self, while_down):
+        self.stop()
+        while_down()
+        return self.start()
 
 
 def main(argv):
@@ -189,27 +265,19 @@ def main(argv):
     env = dict(os.environ, LOCAL_PAGE_STATE_DIR=str(tmp / "state"), LOCAL_PAGE_PORT=str(port),
                LOCAL_PAGE_OPEN_CMD="true", PYTHONDONTWRITEBYTECODE="1")
     base = "http://localhost:%d" % port
-    daemon = subprocess.Popen([sys.executable, str(ENTRY), "_serve"], env=env,
-                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    daemon = Daemon(env, base, tmp / "state")
     try:
-        if not poll(lambda: call("GET", base + "/_lp/api/health"), 5):
+        if not daemon.start():
             print("NG  daemon did not start")
             return 1
-        reg = call("POST", base + "/_lp/api/pages", {"path": str(page_file)})
+        reg = call("POST", base + "/_lp/api/pages", {"path": str(page_file)}, daemon.token())
         with sync_playwright() as pw:
-            run_checks(pw, env, page_file, base, reg, shots)
+            run_checks(pw, env, page_file, base, reg, shots, daemon)
     finally:
-        try:
-            call("POST", base + "/_lp/api/stop")
-        except Exception:
-            pass
-        try:
-            daemon.wait(5)
-        except subprocess.TimeoutExpired:
-            daemon.kill()
+        daemon.stop()
         shutil.rmtree(str(tmp), ignore_errors=True)
     print("%d/%d OK" % (sum(results), len(results)))
-    return 0 if len(results) == 7 and all(results) else 1
+    return 0 if len(results) == 9 and all(results) else 1
 
 
 if __name__ == "__main__":

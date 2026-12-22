@@ -1,13 +1,18 @@
 /* local page client, injected by the local-page daemon at the top of <head>.
    - window.claude.use("db"): a stand-in for the artifact db, backed by the daemon (only when window.claude is undefined)
    - a bar at the bottom left that returns the page's answers to the waiting Claude session
-   - live reload when the page file changes, keeping the scroll position */
+   - live reload when the page file changes, keeping the scroll position
+   One event stream per visible tab: a hidden tab closes it (browsers allow only six connections per host)
+   and sends a heartbeat instead, so it still counts as open; it reconnects, and reloads if the file
+   changed meanwhile, when it is shown again. */
 (function () {
   "use strict";
   if (window.localPage && window.localPage.__client) return;
   var m = location.pathname.match(/^\/p\/([^\/]+)\//);
   if (!m) return;
   var api = "/_lp/api/pages/" + m[1];
+  var LOADED = (document.currentScript && document.currentScript.getAttribute("data-mtime")) || null;
+  var TAB = Math.random().toString(36).slice(2, 12);
   var SCROLL_KEY = "lp-scroll:" + location.pathname;
   var ja = /^ja\b/i.test(navigator.language || "");
   var T = ja ? {
@@ -22,6 +27,7 @@
 
   var localPage = window.localPage = window.localPage || {};
   localPage.__client = true;
+  localPage.connected = false;
   if (!("collect" in localPage)) localPage.collect = null;
 
   function clone(v) { return v == null ? v : JSON.parse(JSON.stringify(v)); }
@@ -41,23 +47,67 @@
   /* ---------------- live events ---------------- */
   var dbListeners = {};   // collection -> [fn(changes)]
   var resyncers = [];     // fn() run after the event stream reconnects
-  var state = null, connected = false, lostOnce = false;
-  var es = new EventSource(api + "/events");
-  es.addEventListener("open", function () {
-    connected = true;
-    if (lostOnce) resyncers.forEach(function (f) { f(); });
-    render();
-  });
-  es.addEventListener("error", function () { connected = false; lostOnce = true; render(); });
-  es.addEventListener("reload", function () {
+  var state = null, connected = false, errored = false, lostOnce = false, es = null, beat = null;
+  function setConnected(v) { connected = localPage.connected = v; }
+  function reloadNow() {
     try { sessionStorage.setItem(SCROLL_KEY, String(window.scrollY)); } catch (e) { /* storage blocked */ }
     location.reload();
-  });
-  es.addEventListener("state", function (ev) { state = JSON.parse(ev.data); render(); });
-  es.addEventListener("db", function (ev) {
-    var d = JSON.parse(ev.data);
-    (dbListeners[d.collection] || []).slice().forEach(function (f) { f(d.changes); });
-  });
+  }
+  function isNewer(mtime) { return mtime != null && LOADED !== null && String(mtime) !== LOADED; }
+  function connect() {
+    if (es) return;
+    var s = es = new EventSource(api + "/events?tab=" + TAB);
+    s.addEventListener("open", function () {
+      setConnected(true); errored = false;
+      if (lostOnce) resyncers.forEach(function (f) { f(); });
+      render();
+    });
+    s.addEventListener("error", function () {
+      setConnected(false); errored = true; lostOnce = true;
+      if (s.readyState === EventSource.CLOSED && es === s) {  // the browser gave up: retry while visible
+        es = null;
+        setTimeout(function () { if (document.visibilityState !== "hidden") connect(); }, 3000);
+      }
+      render();
+    });
+    s.addEventListener("reload", function (ev) {
+      var d = JSON.parse(ev.data || "{}");
+      if (d.mtime == null || isNewer(d.mtime)) reloadNow();
+    });
+    s.addEventListener("state", function (ev) {
+      state = JSON.parse(ev.data);
+      if (isNewer(state.mtime)) reloadNow();
+      else render();
+    });
+    s.addEventListener("db", function (ev) {
+      var d = JSON.parse(ev.data);
+      (dbListeners[d.collection] || []).slice().forEach(function (f) { f(d.changes); });
+    });
+  }
+  function disconnect() {
+    if (es) { es.close(); es = null; }
+    setConnected(false); lostOnce = true;
+  }
+  function tabSignal(gone) {
+    var body = JSON.stringify({ tab: TAB, gone: !!gone });
+    if (gone && navigator.sendBeacon && navigator.sendBeacon(api + "/tab", body)) return;
+    fetch(api + "/tab", { method: "POST", headers: { "Content-Type": "application/json" }, body: body, keepalive: true })
+      .catch(function () {});
+  }
+  function onVisibility() {
+    if (document.visibilityState === "hidden") {
+      tabSignal(false);
+      disconnect();
+      if (!beat) beat = setInterval(function () { tabSignal(false); }, 30000);
+    } else {
+      if (beat) { clearInterval(beat); beat = null; }
+      connect();
+    }
+  }
+  document.addEventListener("visibilitychange", onVisibility);
+  window.addEventListener("pagehide", function () { tabSignal(true); disconnect(); });
+  window.addEventListener("pageshow", function (ev) { if (ev.persisted) onVisibility(); });
+  onVisibility();
 
   /* ---------------- db stand-in ---------------- */
   function snapshot(cur, changes) {
@@ -135,7 +185,7 @@
     if (!bar) return;
     var parts = [];
     if (message) parts.push(message);
-    else if (!connected) parts.push(T.offline);
+    else if (!connected && errored) parts.push(T.offline);
     else if (state) parts.push(state.waiting ? T.waiting : T.idle);
     if (!message && state && state.last_returned_at) parts.push(T.last + fmtTime(state.last_returned_at) + " " + (state.last_action === "approve" ? T.approve : T.ret));
     statusEl.textContent = parts.join(" ・ ");

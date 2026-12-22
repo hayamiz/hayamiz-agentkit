@@ -57,7 +57,7 @@ def open_stream(url):
     """Open a server-sent event stream; returns (close function, queue of (event, data))."""
     u = urlsplit(url)
     conn = httpclient.HTTPConnection("127.0.0.1", u.port)
-    conn.request("GET", u.path, headers={"Host": u.netloc, "Accept": "text/event-stream"})
+    conn.request("GET", u.path + ("?" + u.query if u.query else ""), headers={"Host": u.netloc, "Accept": "text/event-stream"})
     sock = conn.sock
     resp = conn.getresponse()
     events = queue.Queue()
