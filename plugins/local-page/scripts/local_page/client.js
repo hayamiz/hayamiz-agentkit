@@ -1,0 +1,236 @@
+/* local page client, injected by the local-page daemon at the top of <head>.
+   - window.claude.use("db"): a stand-in for the artifact db, backed by the daemon (only when window.claude is undefined)
+   - a bar at the bottom left that returns the page's answers to the waiting Claude session
+   - live reload when the page file changes, keeping the scroll position */
+(function () {
+  "use strict";
+  if (window.localPage && window.localPage.__client) return;
+  var m = location.pathname.match(/^\/p\/([^\/]+)\//);
+  if (!m) return;
+  var api = "/_lp/api/pages/" + m[1];
+  var SCROLL_KEY = "lp-scroll:" + location.pathname;
+  var ja = /^ja\b/i.test(navigator.language || "");
+  var T = ja ? {
+    ret: "Claudeに返す", approve: "承認", waiting: "Claudeが待っています", idle: "Claudeは待っていません（返した内容は次に開いたときに届きます）",
+    note: "Claudeへのメモ（任意）", sending: "送っています…", sent: "返しました（{n}回目）", failed: "送れませんでした: ",
+    offline: "サーバにつながりません", last: "前回: ", region: "Claudeへの返却"
+  } : {
+    ret: "Return to Claude", approve: "Approve", waiting: "Claude is waiting", idle: "Claude is not waiting (it gets this the next time it opens the page)",
+    note: "Note to Claude (optional)", sending: "Sending…", sent: "Returned (round {n})", failed: "Could not send: ",
+    offline: "Cannot reach the server", last: "Last: ", region: "Return to Claude"
+  };
+
+  var localPage = window.localPage = window.localPage || {};
+  localPage.__client = true;
+  if (!("collect" in localPage)) localPage.collect = null;
+
+  function clone(v) { return v == null ? v : JSON.parse(JSON.stringify(v)); }
+  function call(method, url, body) {
+    var init = { method: method, headers: {} };
+    if (body !== undefined) { init.headers["Content-Type"] = "application/json"; init.body = JSON.stringify(body); }
+    return fetch(url, init).then(function (r) {
+      if (!r.ok) {
+        var e = new Error("HTTP " + r.status);
+        e.code = "http_" + r.status;
+        throw e;
+      }
+      return r;
+    });
+  }
+
+  /* ---------------- live events ---------------- */
+  var dbListeners = {};   // collection -> [fn(changes)]
+  var resyncers = [];     // fn() run after the event stream reconnects
+  var state = null, connected = false, lostOnce = false;
+  var es = new EventSource(api + "/events");
+  es.addEventListener("open", function () {
+    connected = true;
+    if (lostOnce) resyncers.forEach(function (f) { f(); });
+    render();
+  });
+  es.addEventListener("error", function () { connected = false; lostOnce = true; render(); });
+  es.addEventListener("reload", function () {
+    try { sessionStorage.setItem(SCROLL_KEY, String(window.scrollY)); } catch (e) { /* storage blocked */ }
+    location.reload();
+  });
+  es.addEventListener("state", function (ev) { state = JSON.parse(ev.data); render(); });
+  es.addEventListener("db", function (ev) {
+    var d = JSON.parse(ev.data);
+    (dbListeners[d.collection] || []).slice().forEach(function (f) { f(d.changes); });
+  });
+
+  /* ---------------- db stand-in ---------------- */
+  function snapshot(cur, changes) {
+    var docs = Object.keys(cur).map(function (id) { return { id: id, data: function () { return clone(cur[id]); } }; });
+    return {
+      docs: docs, size: docs.length, empty: docs.length === 0,
+      docChanges: function () {
+        return changes.map(function (c) { return { type: c.type, doc: { id: c.id, data: function () { return clone(c.data); } } }; });
+      },
+      metadata: { fromCache: false, hasPendingWrites: false }
+    };
+  }
+  function collection(name) {
+    var base = api + "/db/" + encodeURIComponent(name);
+    return {
+      doc: function (id) {
+        var url = base + "/" + encodeURIComponent(id);
+        return {
+          id: id,
+          set: function (obj) { return call("PUT", url, obj).then(function () {}); },
+          delete: function () { return call("DELETE", url).then(function () {}); }
+        };
+      },
+      onSnapshot: function (next, error) {
+        var cur = {}, ready = false, held = [], stopped = false;
+        function apply(changes) {
+          changes.forEach(function (c) { if (c.type === "removed") delete cur[c.id]; else cur[c.id] = c.data; });
+          if (!stopped && changes.length) next(snapshot(cur, changes));
+        }
+        function listener(changes) { if (ready) apply(changes); else held.push(changes); }
+        function load(first) {
+          return call("GET", base).then(function (r) { return r.json(); }).then(function (j) {
+            var docs = j.docs || {}, changes = [];
+            Object.keys(docs).forEach(function (id) {
+              if (!(id in cur)) changes.push({ type: "added", id: id, data: docs[id] });
+              else if (JSON.stringify(cur[id]) !== JSON.stringify(docs[id])) changes.push({ type: "modified", id: id, data: docs[id] });
+            });
+            Object.keys(cur).forEach(function (id) { if (!(id in docs)) changes.push({ type: "removed", id: id, data: cur[id] }); });
+            cur = docs;
+            ready = true;
+            if (!stopped && (first || changes.length)) next(snapshot(cur, changes));
+            held.splice(0).forEach(apply);
+          });
+        }
+        (dbListeners[name] = dbListeners[name] || []).push(listener);
+        resyncers.push(function () { if (!stopped) load(false).catch(function () {}); });
+        load(true).catch(function (e) { if (error) error(e); });
+        return function () {
+          stopped = true;
+          var l = dbListeners[name] || [], i = l.indexOf(listener);
+          if (i >= 0) l.splice(i, 1);
+        };
+      }
+    };
+  }
+  var DB = { collection: collection };
+  if (window.claude === undefined) {
+    window.claude = { use: function (name) { return Promise.resolve(name === "db" ? DB : null); } };
+  }
+
+  /* ---------------- return bar ---------------- */
+  var bar, statusEl, noteEl, buttons = [], spacer, busy = false, message = "";
+  function payload() {
+    if (typeof localPage.collect === "function") return localPage.collect();
+    if (window.WA_KIT && typeof window.WA_KIT.payload === "function") return window.WA_KIT.payload();
+    return null;
+  }
+  function fmtTime(iso) {
+    var d = new Date(iso);
+    if (isNaN(d)) return iso;
+    function p(n) { return (n < 10 ? "0" : "") + n; }
+    return (d.getMonth() + 1) + "/" + d.getDate() + " " + p(d.getHours()) + ":" + p(d.getMinutes());
+  }
+  function render() {
+    if (!bar) return;
+    var parts = [];
+    if (message) parts.push(message);
+    else if (!connected) parts.push(T.offline);
+    else if (state) parts.push(state.waiting ? T.waiting : T.idle);
+    if (!message && state && state.last_returned_at) parts.push(T.last + fmtTime(state.last_returned_at) + " " + (state.last_action === "approve" ? T.approve : T.ret));
+    statusEl.textContent = parts.join(" ・ ");
+    bar.classList.toggle("lp-waiting", !!(state && state.waiting && connected));
+    buttons.forEach(function (b) { b.disabled = busy; });
+  }
+  function send(action) {
+    if (busy) return;
+    var data;
+    try { data = payload(); } catch (e) { message = T.failed + e.message; render(); return; }
+    busy = true; message = T.sending; render();
+    call("POST", api + "/return", { action: action, note: noteEl.value, payload: data === undefined ? null : data })
+      .then(function (r) { return r.json(); })
+      .then(function (j) { noteEl.value = ""; message = T.sent.replace("{n}", j.round); },
+            function (e) { message = T.failed + e.message; })
+      .then(function () { busy = false; render(); setTimeout(function () { message = ""; render(); }, 6000); });
+  }
+  function button(id, label, action) {
+    var b = document.createElement("button");
+    b.type = "button"; b.id = id; b.textContent = label;
+    b.addEventListener("click", function () { send(action); });
+    buttons.push(b);
+    return b;
+  }
+  var CSS = "#lp-bar{position:fixed;left:max(12px,env(safe-area-inset-left,0px));bottom:max(12px,env(safe-area-inset-bottom,0px));" +
+    "z-index:2147483000;box-sizing:border-box;width:min(400px,calc(100vw - 24px));padding:8px;border-radius:10px;" +
+    "background:#fff;color:#1d2329;border:1px solid #c9d0d8;box-shadow:0 4px 14px rgba(0,0,0,.14);" +
+    "font:13px/1.4 system-ui,-apple-system,'Segoe UI','Hiragino Sans','Meiryo',sans-serif}" +
+    "#lp-bar.lp-waiting{border-color:#2f6fdb;box-shadow:0 0 0 2px rgba(47,111,219,.25),0 4px 14px rgba(0,0,0,.14)}" +
+    "#lp-status{margin:0 2px 6px;color:#4b5560;font-size:12.5px}" +
+    "#lp-bar.lp-waiting #lp-status{color:#1f57b8;font-weight:600}" +
+    "#lp-bar .lp-row{display:flex;gap:6px;align-items:stretch}" +
+    "#lp-note{flex:1;min-width:0;min-height:44px;height:44px;box-sizing:border-box;resize:none;padding:6px 8px;border-radius:6px;" +
+    "border:1px solid #c9d0d8;background:inherit;color:inherit;font:inherit}" +
+    "#lp-note:focus{height:88px}" +
+    "#lp-bar button{min-height:44px;min-width:44px;padding:0 12px;border-radius:6px;border:1px solid #2f6fdb;font:inherit;font-weight:600;cursor:pointer;white-space:nowrap}" +
+    "#lp-return{background:#2f6fdb;color:#fff}#lp-approve{background:transparent;color:#1f57b8}" +
+    "#lp-bar button:disabled{opacity:.55;cursor:default}" +
+    "@media (prefers-color-scheme:dark){#lp-bar{background:#1e2329;color:#e5e9ee;border-color:#3a434d}" +
+    "#lp-status{color:#a9b3bd}#lp-bar.lp-waiting #lp-status{color:#8fb0ee}#lp-note{border-color:#3a434d}" +
+    "#lp-approve{color:#8fb0ee;border-color:#8fb0ee}}";
+  function place() {
+    if (!bar) return;
+    // on a narrow screen, sit above the work-artifacts kit's own bar (bottom right) instead of covering it
+    var kit = document.querySelector(".wa-bar"), lift = 0;
+    if (kit && window.innerWidth < 760) {
+      var r = kit.getBoundingClientRect();
+      if (r.height) lift = window.innerHeight - r.top + 8;
+    }
+    bar.style.bottom = lift ? lift + "px" : "";
+    spacer.style.height = (bar.offsetHeight + lift + 24) + "px";
+  }
+  function build() {
+    if (document.getElementById("lp-bar")) return;
+    var style = document.createElement("style");
+    style.id = "lp-style"; style.textContent = CSS;
+    document.head.appendChild(style);
+    bar = document.createElement("div");
+    bar.id = "lp-bar"; bar.setAttribute("role", "region"); bar.setAttribute("aria-label", T.region);
+    statusEl = document.createElement("div");
+    statusEl.id = "lp-status"; statusEl.setAttribute("aria-live", "polite");
+    noteEl = document.createElement("textarea");
+    noteEl.id = "lp-note"; noteEl.rows = 1; noteEl.placeholder = T.note; noteEl.setAttribute("aria-label", T.note);
+    var row = document.createElement("div");
+    row.className = "lp-row";
+    row.appendChild(noteEl);
+    row.appendChild(button("lp-return", T.ret, "return"));
+    row.appendChild(button("lp-approve", T.approve, "approve"));
+    bar.appendChild(statusEl);
+    bar.appendChild(row);
+    spacer = document.createElement("div");
+    spacer.id = "lp-spacer"; spacer.setAttribute("aria-hidden", "true");
+    document.body.appendChild(spacer);
+    document.body.appendChild(bar);
+    render();
+    place();
+    window.addEventListener("resize", place);
+    if (window.ResizeObserver) {
+      var ro = new ResizeObserver(place);
+      ro.observe(bar);
+      var kit = document.querySelector(".wa-bar");
+      if (kit) ro.observe(kit);
+    }
+  }
+  function restoreScroll() {
+    var saved = null;
+    try { saved = sessionStorage.getItem(SCROLL_KEY); sessionStorage.removeItem(SCROLL_KEY); } catch (e) { /* storage blocked */ }
+    if (saved === null) return;
+    var y = Number(saved) || 0;
+    function go() { window.scrollTo(0, y); }
+    if (document.readyState === "complete") go();
+    else window.addEventListener("load", function () { go(); requestAnimationFrame(go); });
+  }
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", build);
+  else build();
+  window.addEventListener("load", place);
+  restoreScroll();
+})();
