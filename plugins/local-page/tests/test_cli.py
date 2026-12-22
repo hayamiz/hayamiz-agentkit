@@ -4,13 +4,17 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from unittest import mock
 
 from support import SCRIPTS, free_port, http, open_stream
 
-from local_page.store import page_id
+from local_page import cli
+from local_page.store import page_id, write_json
 
 ENTRY = SCRIPTS / "local-page"
 
@@ -201,7 +205,8 @@ class CliTest(unittest.TestCase):
         p = self.start_cli("open", str(self.page), "--no-open")
         wait_until(self.waiting)
         old = json.loads((self.state / "daemon.json").read_text())["pid"]
-        http("POST", self.base() + "/_lp/api/stop")
+        token = json.loads((self.state / "daemon.json").read_text())["token"]
+        http("POST", self.base() + "/_lp/api/stop", headers={"X-Local-Page-Token": token})
 
         def new_pid():
             try:
@@ -245,6 +250,55 @@ class CliTest(unittest.TestCase):
             s.listen()
             res = self.run_cli("open", str(self.page), "--no-open")
         self.assertEqual(res.returncode, 3, res.stderr)
+
+
+class EnsureDaemonTest(unittest.TestCase):
+    """ensure_daemon against a stand-in daemon that only answers /health and records other requests."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name) / "state"
+        self.calls = []
+        calls = self.calls
+
+        class Fake(BaseHTTPRequestHandler):
+            version = "99.0.0"
+
+            def do_GET(self):
+                body = json.dumps({"version": Fake.version, "pid": 1, "port": self.server.server_address[1]}).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_POST(self):
+                calls.append(self.path)
+                self.send_response(204)
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+        self.fake = HTTPServer(("127.0.0.1", 0), Fake)
+        threading.Thread(target=self.fake.serve_forever, daemon=True).start()
+        self.port = self.fake.server_address[1]
+        write_json(self.root / "daemon.json", {"port": self.port, "pid": 1, "version": Fake.version, "token": "t"})
+        self.env = mock.patch.dict(os.environ, {"LOCAL_PAGE_STATE_DIR": str(self.root),
+                                                "LOCAL_PAGE_PORT": str(free_port()), "PYTHONDONTWRITEBYTECODE": "1"})
+        self.env.start()
+
+    def tearDown(self):
+        self.env.stop()
+        self.fake.shutdown()
+        self.fake.server_close()
+        info = json.loads((self.root / "daemon.json").read_text()) if (self.root / "daemon.json").exists() else {}
+        if info.get("port") not in (None, self.port):  # a real daemon was started: stop it
+            subprocess.run([sys.executable, str(ENTRY), "stop"], env=dict(os.environ, LOCAL_PAGE_STATE_DIR=str(self.root)),
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+        self.tmp.cleanup()
+
+    def test_newer_daemon_is_kept(self):
+        self.assertEqual(cli.ensure_daemon(self.root), "http://localhost:%d" % self.port)
+        self.assertEqual(self.calls, [])
 
 
 if __name__ == "__main__":

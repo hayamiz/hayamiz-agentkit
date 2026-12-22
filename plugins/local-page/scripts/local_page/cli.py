@@ -36,10 +36,13 @@ def parse_ports(spec: Optional[str]) -> List[int]:
     return [int(spec)]
 
 
-def request(method: str, url: str, body: Any = None, timeout: float = 5.0) -> Tuple[int, dict, bytes]:
+def request(method: str, url: str, body: Any = None, timeout: float = 5.0,
+            token: Optional[str] = None) -> Tuple[int, dict, bytes]:
     """One HTTP request to the daemon on 127.0.0.1; raises OSError when it cannot be reached."""
     u = urlsplit(url)
     headers = {"Host": u.netloc}
+    if token:
+        headers["X-Local-Page-Token"] = token
     data = None
     if body is not None:
         data = json.dumps(body, ensure_ascii=False).encode("utf-8")
@@ -63,6 +66,17 @@ def health(base: str) -> Optional[dict]:
         return None
 
 
+def version_key(v: str) -> Tuple[int, ...]:
+    try:
+        return tuple(int(x) for x in str(v).split("."))
+    except ValueError:
+        return (0,)
+
+
+def daemon_token(root: Path) -> str:
+    return (read_json(root / "daemon.json") or {}).get("token") or ""
+
+
 def running_daemon(root: Path) -> Optional[str]:
     info = read_json(root / "daemon.json")
     if not info:
@@ -72,7 +86,10 @@ def running_daemon(root: Path) -> Optional[str]:
 
 
 def ensure_daemon(root: Path) -> str:
-    """Base URL of a daemon of this version, starting one if needed (one at a time, under a file lock)."""
+    """Base URL of a daemon of this version or newer, starting one if needed (one at a time, under a file lock).
+
+    An older daemon is replaced; a newer one is kept, so that two CLI versions waiting at once do not keep
+    stopping each other's daemon (the wait protocol is the same across versions)."""
     root.mkdir(parents=True, exist_ok=True)
     with open(str(root / "daemon.lock"), "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -80,11 +97,11 @@ def ensure_daemon(root: Path) -> str:
         if info:
             base = "http://localhost:%d" % info["port"]
             h = health(base)
-            if h and h.get("version") == __version__:
+            if h and version_key(h.get("version", "0")) >= version_key(__version__):
                 return base
             if h:
                 try:
-                    request("POST", base + "/_lp/api/stop")
+                    request("POST", base + "/_lp/api/stop", token=info.get("token"))
                 except OSError:
                     pass
                 end = time.time() + 5
@@ -145,7 +162,8 @@ def cmd_open(args) -> int:
     try:
         base = ensure_daemon(root)
         st, _, body = request("POST", base + "/_lp/api/pages",
-                              {"path": str(path.resolve()), "title": args.title, "fresh": args.fresh})
+                              {"path": str(path.resolve()), "title": args.title, "fresh": args.fresh},
+                              token=daemon_token(root))
     except (DaemonError, OSError) as e:
         err("local-page: %s" % e)
         return 3
@@ -214,12 +232,13 @@ def cmd_list(args) -> int:
 
 
 def cmd_stop(args) -> int:
-    base = running_daemon(default_root())
+    root = default_root()
+    base = running_daemon(root)
     if not base:
         print("daemon: not running")
         return 0
     try:
-        request("POST", base + "/_lp/api/stop")
+        request("POST", base + "/_lp/api/stop", token=daemon_token(root))
     except OSError:
         pass
     end = time.time() + 5
