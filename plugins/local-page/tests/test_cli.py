@@ -1,0 +1,251 @@
+import json
+import os
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+from support import SCRIPTS, free_port, http, open_stream
+
+from local_page.store import page_id
+
+ENTRY = SCRIPTS / "local-page"
+
+
+def wait_until(fn, timeout=10.0, step=0.05):
+    end = time.time() + timeout
+    while time.time() < end:
+        value = fn()
+        if value:
+            return value
+        time.sleep(step)
+    raise AssertionError("condition not met within %.1f s" % timeout)
+
+
+def free_range(n):
+    """n consecutive free ports."""
+    for _ in range(50):
+        start = free_port()
+        socks = []
+        try:
+            for p in range(start, start + n):
+                s = socket.socket()
+                socks.append(s)
+                s.bind(("127.0.0.1", p))
+            return start
+        except OSError:
+            continue
+        finally:
+            for s in socks:
+                s.close()
+    raise RuntimeError("no free port range")
+
+
+class CliTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+        self.state = self.dir / "state"
+        self.port = free_port()
+        rec = self.dir / "rec.sh"
+        rec.write_text('#!/bin/sh\necho "$1" >> "%s"\n' % (self.dir / "opened"))
+        rec.chmod(0o755)
+        self.env = dict(os.environ, LOCAL_PAGE_STATE_DIR=str(self.state), LOCAL_PAGE_PORT=str(self.port),
+                        LOCAL_PAGE_OPEN_CMD=str(rec), PYTHONDONTWRITEBYTECODE="1")
+        self.page = self.dir / "a.html"
+        self.page.write_text("<html><head><title>A</title></head><body>a</body></html>", encoding="utf-8")
+        self.procs = []
+        self.closers = []
+
+    def tearDown(self):
+        for c in self.closers:
+            c()
+        self.run_cli("stop")
+        for p in self.procs:
+            if p.poll() is None:
+                p.kill()
+            p.communicate()
+        self.tmp.cleanup()
+
+    # ---- helpers ----
+    def run_cli(self, *args, env=None):
+        return subprocess.run([sys.executable, str(ENTRY)] + list(args), env=env or self.env,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
+
+    def start_cli(self, *args, env=None):
+        p = subprocess.Popen([sys.executable, str(ENTRY)] + list(args), env=env or self.env,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.procs.append(p)
+        return p
+
+    def finish(self, p, timeout=20):
+        out, err = p.communicate(timeout=timeout)
+        return p.returncode, out, err
+
+    def base(self, port=None):
+        return "http://localhost:%d" % (port or self.port)
+
+    def api(self, page=None, port=None):
+        return self.base(port) + "/_lp/api/pages/" + page_id(page or self.page)
+
+    def page_info(self, page=None, port=None):
+        try:
+            st, _, body = http("GET", self.base(port) + "/_lp/api/pages", timeout=2)
+        except OSError:
+            return None
+        pid = page_id(page or self.page)
+        for p in json.loads(body)["pages"] if st == 200 else []:
+            if p["id"] == pid:
+                return p
+        return None
+
+    def waiting(self, page=None, port=None):
+        info = self.page_info(page, port)
+        return bool(info and info["waiting"])
+
+    def give_back(self, action="return", note="", page=None, port=None):
+        st, _, body = http("POST", self.api(page, port) + "/return", {"action": action, "note": note, "payload": {"k": 1}})
+        self.assertEqual(st, 200, body)
+
+    # ---- tests ----
+    def test_open_returns_result(self):
+        p = self.start_cli("open", str(self.page), "--no-open")
+        wait_until(self.waiting)
+        self.give_back(note="ok")
+        code, out, err = self.finish(p)
+        self.assertEqual(code, 0, err)
+        r = json.loads(out.decode("utf-8"))
+        self.assertEqual((r["round"], r["note"], r["format"]), (1, "ok", "local-page/v1"))
+        self.assertIn("Local page: http://localhost:%d/p/" % self.port, err.decode("utf-8"))
+        self.assertFalse((self.dir / "opened").exists())
+
+    def test_return_before_open(self):
+        self.assertEqual(self.run_cli("list").returncode, 0)
+        p = self.start_cli("open", str(self.page), "--no-open")
+        wait_until(self.waiting)
+        self.give_back()
+        self.assertEqual(self.finish(p)[0], 0)
+        self.give_back(action="approve")  # returned while nobody waits
+        code, out, _ = self.finish(self.start_cli("open", str(self.page), "--no-open"))
+        r = json.loads(out)
+        self.assertEqual((code, r["round"], r["action"]), (0, 2, "approve"))
+
+    def test_result_command(self):
+        self.assertEqual(self.run_cli("result", str(self.page)).returncode, 1)
+        p = self.start_cli("open", str(self.page), "--no-open")
+        wait_until(self.waiting)
+        self.give_back()
+        self.finish(p)
+        res = self.run_cli("result", str(self.page))
+        self.assertEqual((res.returncode, json.loads(res.stdout)["round"]), (0, 1))
+
+    def test_fresh_flag(self):
+        p = self.start_cli("open", str(self.page), "--no-open")
+        wait_until(self.waiting)
+        self.give_back()
+        self.finish(p)
+        self.start_cli("open", str(self.page), "--no-open", "--fresh")
+        wait_until(lambda: (self.page_info() or {}).get("round") == 0 and self.waiting())
+        self.assertEqual(self.run_cli("result", str(self.page)).returncode, 1)
+
+    def test_open_missing_file_exit_2(self):
+        res = self.run_cli("open", str(self.dir / "nope.html"), "--no-open")
+        self.assertEqual(res.returncode, 2)
+        self.assertIn("nope.html", res.stderr.decode("utf-8"))
+
+    def test_browser_opened_only_without_tab(self):
+        opened = self.dir / "opened"
+        p1 = self.start_cli("open", str(self.page))
+        wait_until(self.waiting)
+        lines = opened.read_text().splitlines()
+        self.assertEqual(len(lines), 1)
+        self.assertIn("/p/%s/a.html" % page_id(self.page), lines[0])
+        close, events = open_stream(self.api() + "/events")
+        self.closers.append(close)
+        wait_until(lambda: (self.page_info() or {}).get("tabs") == 1)
+        p2 = self.start_cli("open", str(self.page))
+        time.sleep(1.0)
+        self.give_back()
+        r1, r2 = self.finish(p1), self.finish(p2)
+        self.assertEqual(len(opened.read_text().splitlines()), 1)
+        for code, _, err in (r1, r2):
+            self.assertEqual(code, 0)
+            self.assertIn("Local page: ", err.decode("utf-8"))
+
+    def test_concurrent_first_open_one_daemon(self):
+        start = free_range(2)
+        env = dict(self.env, LOCAL_PAGE_PORT="%d-%d" % (start, start + 1))
+        ps = [self.start_cli("open", str(self.page), "--no-open", env=env) for _ in range(2)]
+        info = wait_until(lambda: json.loads((self.state / "daemon.json").read_text())
+                          if (self.state / "daemon.json").exists() else None)
+        port = info["port"]
+        wait_until(lambda: (self.page_info(port=port) or {}).get("waiting"))
+        time.sleep(1.0)
+        self.give_back(port=port)
+        for p in ps:
+            code, out, err = self.finish(p)
+            self.assertEqual((code, json.loads(out)["round"]), (0, 1), err)
+        answering = []
+        for p in (start, start + 1):
+            try:
+                answering.append(json.loads(http("GET", self.base(p) + "/_lp/api/health", timeout=2)[2])["pid"])
+            except OSError:
+                pass
+        self.assertEqual(answering, [info["pid"]])
+        self.run_cli("stop", env=env)
+
+    def test_wait_survives_daemon_restart(self):
+        p = self.start_cli("open", str(self.page), "--no-open")
+        wait_until(self.waiting)
+        old = json.loads((self.state / "daemon.json").read_text())["pid"]
+        http("POST", self.base() + "/_lp/api/stop")
+
+        def new_pid():
+            try:
+                pid = json.loads((self.state / "daemon.json").read_text())["pid"]
+            except (OSError, ValueError):
+                return None
+            return pid if pid != old else None
+        wait_until(new_pid)
+        wait_until(self.waiting)
+        self.give_back()
+        code, out, err = self.finish(p)
+        self.assertEqual((code, json.loads(out)["round"]), (0, 1), err)
+
+    def test_open_utf8_under_c_locale(self):
+        env = dict(self.env, LANG="C", LC_ALL="C")
+        env.pop("PYTHONUTF8", None)
+        env.pop("PYTHONIOENCODING", None)
+        page = self.dir / "判断.html"
+        page.write_text("<p>判断</p>", encoding="utf-8")
+        p = self.start_cli("open", str(page), "--no-open", env=env)
+        wait_until(lambda: self.waiting(page))
+        self.give_back(note="了解", page=page)
+        code, out, err = self.finish(p)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(out.decode("utf-8"))["note"], "了解")
+
+    def test_list_and_stop(self):
+        p = self.start_cli("open", str(self.page), "--no-open")
+        wait_until(self.waiting)
+        res = self.run_cli("list")
+        self.assertEqual(res.returncode, 0)
+        self.assertIn(str(self.page.resolve()), res.stdout.decode("utf-8"))
+        self.assertEqual(self.run_cli("stop").returncode, 0)
+        with self.assertRaises(OSError):
+            http("GET", self.base() + "/_lp/api/health", timeout=2)
+        p.kill()
+
+    def test_no_free_port_exit_3(self):
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", self.port))
+            s.listen()
+            res = self.run_cli("open", str(self.page), "--no-open")
+        self.assertEqual(res.returncode, 3, res.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()
