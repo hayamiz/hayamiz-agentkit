@@ -19,6 +19,7 @@ plugins/    Claude Code plugin marketplace plugins (one directory per plugin)
   commit/    Session-aware git commit helpers (/commit-session, /commit-all)
   refine/    Multi-round, multi-agent idea refinement (/refine-loop)
   pptx-figkit/ python-pptx figure kit matching an existing deck (/pptx-figkit)
+  local-page/ Review pages served locally; Return / Approve hands answers to the waiting session (/local-page)
 .claude-plugin/
   marketplace.json   Marketplace manifest exposing plugins/ as a Claude Code plugin source
 ```
@@ -41,11 +42,12 @@ Register the marketplace and install plugins with Claude Code's plugin commands.
 /plugin install commit@hayamiz-agentkit
 /plugin install refine@hayamiz-agentkit
 /plugin install pptx-figkit@hayamiz-agentkit
+/plugin install local-page@hayamiz-agentkit
 ```
 
 After installation the following commands become available:
 `/ticket-init`, `/ticket-create`, `/ticket-check`, `/ticket-show`, `/ticket-triage`, `/ticket-fix`, `/gardener`, `/gardener-full`,
-`/commit-session`, `/commit-all`, `/refine-loop`, `/pptx-figkit`.
+`/commit-session`, `/commit-all`, `/refine-loop`, `/pptx-figkit`, `/local-page`.
 
 ### Skills (APM)
 

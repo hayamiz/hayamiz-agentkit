@@ -28,6 +28,11 @@
       "name": "pptx-figkit",
       "source": "./plugins/pptx-figkit",
       "description": "Editable PowerPoint figures with python-pptx that match an existing deck (or a paper's column width): font pinning, measured text boxes, native charts, LibreOffice preview / PDF export, equations as SVG."
+    },
+    {
+      "name": "local-page",
+      "source": "./plugins/local-page",
+      "description": "Local pages: serve throwaway review pages from a local daemon; Return / Approve in the page hands the reader's answers straight to the waiting Claude session (crit-style). An alternative to claude.ai artifacts for pages that are not shared."
     }
   ]
 }

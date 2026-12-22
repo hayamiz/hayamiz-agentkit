@@ -26,6 +26,7 @@ plugins/                Claude Code plugins, shipped via marketplace.json
   commit/               Session-aware git commit helpers (/commit-session, /commit-all).
   refine/               Multi-round, multi-agent idea refinement (/refine-loop).
   pptx-figkit/          python-pptx figure kit matching an existing deck (/pptx-figkit).
+  local-page/           Review pages served by a local daemon; answers go straight back (/local-page).
 .claude-plugin/
   marketplace.json      Marketplace manifest listing plugins/* for Claude Code.
 apm.yml                 APM project manifest (this repo's own dependencies — skills only)
@@ -65,7 +66,8 @@ apm_modules/            APM install output (gitignored)
   `/plugin install gardener@hayamiz-agentkit`,
   `/plugin install commit@hayamiz-agentkit`,
   `/plugin install refine@hayamiz-agentkit`,
-  `/plugin install pptx-figkit@hayamiz-agentkit`.
+  `/plugin install pptx-figkit@hayamiz-agentkit`,
+  `/plugin install local-page@hayamiz-agentkit`.
 - `/commit-session` — commit only the files changed in the current session,
   grouped into semantically coherent commits (provided by the `commit` plugin).
 - `/commit-all` — commit every dirty file, similarly grouped (provided by the
@@ -87,6 +89,11 @@ apm_modules/            APM install output (gitignored)
 - `/pptx-figkit` — draw editable PowerPoint figures with python-pptx that match
   an existing deck's template (or a paper's column width); the kit is copied
   into the project (provided by the `pptx-figkit` plugin).
+- `/local-page` — show the user a throwaway page (decision sheet, review) from a
+  local daemon and wait in the background until they press Return to Claude or
+  Approve; the answers come back as JSON on stdout (provided by the
+  `local-page` plugin). Tests: `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest
+  discover -s plugins/local-page/tests`.
 
 ## Tickets
 
