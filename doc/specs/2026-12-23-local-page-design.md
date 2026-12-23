@@ -1,7 +1,22 @@
 # Local pages: serve throwaway review pages locally, return answers to the waiting session
 
-Status: approved by the user on 2026-12-23 with the review answers below; next
-step is the implementation plan. Name: **local page**.
+Status: approved by the user on 2026-12-23 with the review answers below;
+implemented on branch `feat/local-page` (plan `doc/plans/2026-12-23-local-page.md`).
+Name: **local page**.
+
+Real-setup check (2026-12-23, herdr-start-remote, the user's browser):
+- Round 1: `open` opened exactly one tab, on the page (no index tab); the URL
+  was printed; Return to Claude brought the choice back in `payload`.
+- Round 2: editing the page made the open tab reload itself, with no new tab;
+  Approve came back as `action: "approve"`.
+- Round 3, on the code after the review fixes: after a daemon restart the open
+  tab reconnected within a second and reloaded on the next edit, with no new
+  tab (`open --no-open`); Approve came back.
+- Not checked on the real setup: the reload when a hidden tab comes back (the
+  user approved before the edit landed); the browser check covers it.
+- Seen: right after a daemon restart, `open` counts no tab yet and, without
+  `--no-open`, would open a second one; once, the count read 2 with a single
+  browser connection. Both left as follow-ups.
 
 Review page (Japanese, private artifact):
 https://claude.ai/artifact/AAXzruxkN71YBcjhQXTZyw — local copy
