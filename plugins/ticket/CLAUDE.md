@@ -16,7 +16,7 @@ tree and ride along with the code they describe.
 | `/ticket-show`       | Read-only: show one ticket (open or resolved) — frontmatter header plus body; long tickets get an outline with summaries, `--full` prints everything. |
 | `/ticket-triage`     | Classify each open ticket by complexity, mechanical-fix feasibility, and user input needed; recommends a fix strategy (in-place / worktree). |
 | `/ticket-fix`        | Implement mechanically-fixable tickets: trivial ones in place, non-trivial ones in isolated worktrees (source + tests only; the ticket stays main-resident) checked by an independent evaluator. On PASS the parent writes a `Review-state:` marker (`awaiting-review`, or `ready-to-apply` when review is skippable) into the main-tree ticket's `## Resolution`. Claims tickets with locks. Does not merge to your branch. |
-| `/ticket-review`     | **Human-only.** Review each `Review-state: awaiting-review` worktree fix (summary, impact, full diff, traceability, verification, risk — inline or as a Claude Artifact) and, on approval, rewrite the marker to `ready-to-apply`. Does not merge. |
+| `/ticket-review`     | **Human-only.** Review each `Review-state: awaiting-review` worktree fix (summary, impact, full diff, traceability, verification, risk — inline, or as a page for large diffs: a local page when the `local-page` plugin is enabled, else a Claude Artifact) and, on approval, rewrite the marker to `ready-to-apply`. Does not merge. |
 | `/ticket-apply`      | **Human-only.** Merge the `Review-state: ready-to-apply` worktree fixes into your current branch, then move each ticket `open → resolved`. Never auto-merges. |
 | `/ticket-lint`       | Validate ticket frontmatter and the `status`⇔location invariant; inspect/clear claim locks. `--fix` for safe repairs.    |
 
@@ -178,9 +178,9 @@ The two are now separate steps:
   the reviewer emits alongside its verdict (`status:` stays `open` either way):
   - `human-review: recommended` → `Review-state: awaiting-review`. `/ticket-review`
     presents the full review material (summary, functional impact, full diff,
-    traceability, verification/provenance, change map, risk — inline or as a Claude
-    Artifact for large diffs) and, on approval, rewrites the marker to
-    `ready-to-apply`.
+    traceability, verification/provenance, change map, risk — inline, or as a page
+    for large diffs: a local page when the `local-page` plugin is enabled, else a
+    Claude Artifact) and, on approval, rewrites the marker to `ready-to-apply`.
   - `human-review: optional` → `Review-state: ready-to-apply` directly (review
     skipped — low-risk). `optional` requires ALL of: low-risk, no user-visible
     behavior change, no security-sensitive surface, tests present; the default is
