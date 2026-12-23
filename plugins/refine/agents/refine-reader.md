@@ -19,6 +19,9 @@ where the document fails to stand on its own.
   never explained, claims whose FACT / INFERENCE / ASSUMPTION label is missing
   or does not fit, conclusions that do not follow, next actions that are
   unclear.
+- Read from the top, as a newcomer, and report where the order fails you: the
+  first passage where you got lost, terms or specifics used before they are
+  explained, and sections that start with specifics before the big picture.
 - Classify each as `unclear` (the writer can fix it) or `user-decision` (only
   the person who commissioned the document can answer it).
 - Quote passages verbatim. Do not rewrite the document or praise it.

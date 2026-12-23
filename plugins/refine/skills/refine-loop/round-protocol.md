@@ -345,23 +345,48 @@ record.
 Format <FORMAT>:
 - html: start from <SESSION>/conclusion-template.html, keep its CSS and section
   order, set <html lang="<BRIEF_LANG>">, write <SESSION>/conclusion.html. No
-  scripts and no external resources of any kind; relative <a href> links to
-  session files are fine.
+  scripts and no external resources of any kind (inline SVG is fine); relative
+  <a href> links to session files are fine.
 - md: the same sections as Markdown headings, labels as **[FACT]** etc., write
   <SESSION>/conclusion.md.
 
-Sections, in order: TL;DR · Problem and background · Conclusion · Rationale ·
-Alternatives considered and why they were rejected · Risks, pre-mortem, and
-kill criteria · Open questions and minority positions · Next actions ·
-Glossary · Appendix: <APPENDIX> · Sources.
+Write for a capable reader who is new to the problem: they know none of its
+background, its terms, or this session. Start with a rough picture in plain
+words and go deeper section by section; put the detailed explanations and the
+concrete material of the study last. A reader who stops after any section must
+come away with a correct, if coarser, picture.
+
+Sections, in order:
+- Overview, in plain words: TL;DR (3–5 sentences: the question, the
+  recommendation, the main reason, the main risk, what the reader is asked to
+  decide) · Problem and background · Key ideas (the few concepts, mechanisms,
+  or trade-offs the conclusion rests on, each explained plainly before any
+  formal definition; a simple diagram where a structure or a flow is easier to
+  see than to read).
+- The argument: Conclusion · Rationale (the main reasons, a short paragraph
+  each, each linking to its Details subsection) · Alternatives considered and
+  why they were rejected · Risks, pre-mortem, and kill criteria · Open
+  questions and minority positions · Next actions.
+- Details and reference: Details (mechanisms, numbers, worked examples, the
+  evidence behind each reason, research findings, what each round settled; one
+  subsection per topic of Key ideas and Rationale) · Glossary · Appendix:
+  <APPENDIX> · Sources.
 
 Rules:
 - Self-contained: a reader with no access to the session files or any prior
-  context must understand it. Define every term at first use or in the
-  Glossary; explain any session jargon you keep (round IDs, role names).
-- Label every claim FACT (cites a source or a user-supplied material),
-  INFERENCE (say from what), or ASSUMPTION (say what would falsify it). A FACT
-  without a source becomes an ASSUMPTION.
+  context must understand it.
+- Big picture before details: each section uses only plain words and what
+  earlier sections have explained. Introduce a concept in one plain sentence
+  before its formal definition, symbol, or abbreviation. Give a specific (a
+  number, a configuration, a mechanism's name) where the argument first needs
+  it, and in full in Details.
+- The overview carries no labels, citations, round or idea IDs, or role
+  names; every claim it makes beyond the brief is argued, labelled, and cited
+  later. Define every term at first use and in the Glossary; session jargon
+  (round IDs, role names) appears only in Details and Sources, explained.
+- From the Conclusion on, label every claim FACT (cites a source or a
+  user-supplied material), INFERENCE (say from what), or ASSUMPTION (say what
+  would falsify it). A FACT without a source becomes an ASSUMPTION.
 - Cite rounds as R3 → rounds/r03/synthesis.md and papers as P2 →
   materials/papers/index.md. Claims resting on a needs-user paper say
   "abstract only"; its Sources entry says "full text not verified".
@@ -384,10 +409,16 @@ Read only <SESSION>/<conclusion.html | conclusion.md>. Do not open any other
 file, even when the document links to it. You are a capable reader who has
 never heard of this project or its process.
 
-List everything you cannot understand or check from the document alone:
-undefined terms or abbreviations, jumps in reasoning, references to things
-never explained, claims whose FACT / INFERENCE / ASSUMPTION label is missing or
-does not fit, conclusions that do not follow, next actions that are unclear.
+Read it from the top. List everything you cannot understand or check from the
+document alone: undefined terms or abbreviations, jumps in reasoning,
+references to things never explained, claims from the Conclusion on whose
+FACT / INFERENCE / ASSUMPTION label is missing or does not fit, conclusions
+that do not follow, next actions that are unclear. List also where the order
+fails a newcomer: the first passage where you got lost, terms or specifics
+used before they are explained (even when a later section explains them), and
+sections that start with specifics before the big picture. If the first three
+sections alone do not give you a correct rough picture of the question and the
+answer, say what is missing as one more item.
 Classify each as unclear (the writer can fix it) or user-decision (only the
 person who commissioned the document can answer it). Reply in <WORK_LANG>,
 quoting passages verbatim.
@@ -405,8 +436,10 @@ user_decision_only: yes | no
 A fresh reader who saw only the document raised these points:
 <the reader's numbered list>
 Fix every "unclear" item in the document itself — define, explain, add the
-missing step; no FAQ section. Make sure every user-decision item appears under
-Open questions. Keep the sections, the labels, the citations, and the template.
+missing step, move a specific after the explanation it needs, or give the
+overview what it lacks; no FAQ section. Make sure every user-decision item
+appears under Open questions. Keep the sections, the labels, the citations, and
+the template.
 
 Return:
 fixed: <N>

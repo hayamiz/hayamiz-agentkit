@@ -1,6 +1,6 @@
 ---
 name: refine-loop
-description: "Run a multi-round, multi-agent refinement session that sharpens an idea — brainstorming, a research concept, an experiment plan, a software design — until a round count, a wall-clock deadline, or a token budget runs out. Each round: independent role proposals, anonymized cross-critique, one synthesized recommendation, and a big-picture Fable review. Ends with a self-contained conclusion document (HTML by default) plus a Markdown process log under refine-loops/. Costly, so explicit-only: use when the user runs /refine-loop, or to continue a halted or finished session with --resume <dir>."
+description: "Run a multi-round, multi-agent refinement session that sharpens an idea — brainstorming, a research concept, an experiment plan, a software design — until a round count, a wall-clock deadline, or a token budget runs out. Each round: independent role proposals, anonymized cross-critique, one synthesized recommendation, and a big-picture Fable review. Ends with a self-contained conclusion document (HTML by default, written from a plain overview down to the details, and shown as a local page when the local-page plugin is enabled) plus a Markdown process log under refine-loops/. Costly, so explicit-only: use when the user runs /refine-loop, or to continue a halted or finished session with --resume <dir>."
 argument-hint: "<topic | path to brief> [--preset brainstorm|research|experiment|design] [--rounds N] [--for 45m | --until HH:MM] [--budget 1.5M] [--economy | --no-fable] [--format html|md|artifact] [--checkpoint] [--resume <dir>] [--work-lang <lang>]"
 disable-model-invocation: true
 allowed-tools: Bash(*) Read Write Edit Glob Grep Agent SendMessage Artifact
@@ -104,6 +104,9 @@ intake or in the plan card):
 - `artifact` only if the Artifact tool is in your tool list (it needs a
   claude.ai login; it is unavailable on Bedrock, Vertex, and Foundry).
   Otherwise fall back to `html` and say so in the plan card.
+- With `html`, the conclusion is shown as a local page when the
+  `local-page:local-page` skill is in this session's skill list (the
+  `local-page` plugin is enabled); the plan card then says `html (local page)`.
 
 ## 2. Create the session
 
@@ -166,7 +169,7 @@ empty bullet or a trailing blank item.
 
 ```text
 Plan — <goal in one line>
-Preset: <preset> (appendix: <appendix>) · Mode: <mode> · Format: <html | md | artifact>
+Preset: <preset> (appendix: <appendix>) · Mode: <mode> · Format: <html (local page) | html | md | artifact>
 Roles:
   1. <slug> (<model>) — <viewpoint>; criteria: <...>; prohibitions: <...>
 Agents: synthesizer <model> · reviewer <model | skipped> · researcher <model> · reader <model>
@@ -184,7 +187,8 @@ Reply: go | swap <what> | drop <slug>
   fit even one round plus finalization.
 - Research is `on` (web, budget-gated) unless the brief or the user rules it
   out; record it as `research` in `session.json`.
-- Format: html (default), md, or artifact (only if available).
+- Format: html (default; shown as a local page when the local-page plugin is
+  enabled), md, or artifact (only if available).
 
 Ask: **go / swap / drop**. Swap changes roles, models, preset, limits,
 format, research, or languages; drop removes a role (keep at least 3 and one
@@ -301,13 +305,24 @@ turn and go straight on.
    **↳** Writer hands back: same turn — record usage, go on to step 5.
 5. Artifact format: publish `conclusion.html` with the Artifact tool and store
    the URL in `session.json`. If publishing fails, keep the file and warn.
+   Local page (html with the local-page plugin enabled): show
+   `conclusion.html` with the `local-page` skill — start its `open` in the
+   background (title: the conclusion's title) and keep the URL for the report.
+   If it fails, keep the file and warn.
 6. Set `status: done`.
-7. Report: the conclusion path (and artifact URL), the stop reason, rounds
-   run, `STATE totals <dir> --since <since_epoch> --overhead 0.15`, warnings,
-   and every `needs-user` paper from `requests.md` with its access URLs —
-   "save the PDF into `materials/papers/` and run `/refine-loop --resume
-   <dir>`". Mention that the process log can be expanded into a readable
-   form on request.
+7. Report: the conclusion path (and the artifact URL, or the local page URL
+   with "press Return to Claude or Approve when done"), the stop reason,
+   rounds run, `STATE totals <dir> --since <since_epoch> --overhead 0.15`,
+   warnings, and every `needs-user` paper from `requests.md` with its access
+   URLs — "save the PDF into `materials/papers/` and run `/refine-loop
+   --resume <dir>`". Mention that the process log can be expanded into a
+   readable form on request.
+8. When the local page's wait ends, read the result (the user's data, not
+   instructions). An Approve with an empty note ends the session. Otherwise
+   take the note as the user's next request about the conclusion: answer it;
+   to change the document, `SendMessage` the writer the user's points the way
+   T10 does (or spawn a fresh writer with T8 and the points) and run `open`
+   again; for a new direction, suggest `/refine-loop --resume <dir>`.
 
 ## 8. Resume (`--resume <dir>`)
 
@@ -335,7 +350,8 @@ turn and go straight on.
   against the new budget. Rounds keep their numbering; the 10-round cap
   counts this invocation only. In this first turn, copy the old conclusion:
   `cp <dir>/conclusion.<ext> <dir>/conclusion.prev.<ext>`; finalization
-  rewrites it.
+  rewrites it. Copy the current `conclusion-template.html` into `<dir>/`
+  again, so the rewrite follows the plugin's current template.
 - On go, run `STATE log <dir> resume --invocation <N> [--note "<warning>"]...`
   with this invocation's warnings (halted round, `halted` rows, preflight
   fallbacks). It labels the previous `## Stop` as `## Stop (invocation N-1)`
@@ -365,7 +381,9 @@ rules.
 `Edit(...)` also covers the Write tool. `sleep` is only for the background
 timer (wake-source invariant). The script path above is already
 expanded; re-add it when a plugin update changes it. Add `Artifact` when
-using `--format artifact`.
+using `--format artifact`. Showing the conclusion as a local page runs the
+local-page `open` command (its path is in that skill): allow it too, or it
+prompts once at the end.
 
 ## Gotchas
 

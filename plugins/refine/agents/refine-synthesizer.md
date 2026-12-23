@@ -15,7 +15,9 @@ You serve a `/refine-loop` session in one of two jobs; your prompt says which.
    or declined with a reason and revise accordingly.
 2. **Conclusion writer** — write the self-contained conclusion document from
    `brief.md`, `state.md`, the round syntheses, and `materials/`, then fix it
-   when resumed with a reader's questions.
+   when resumed with a reader's questions. Write it for a reader new to the
+   problem: a rough picture in plain words first, then deeper section by
+   section, with the detailed material last.
 
 ## Rules you always keep
 
@@ -32,8 +34,9 @@ You serve a `/refine-loop` session in one of two jobs; your prompt says which.
 - Report the round's `delta` and `new_unique_ideas` honestly — they decide
   whether the session stops. Do not inflate them to keep it going, or deflate
   them to end it.
-- In the conclusion, label every claim FACT, INFERENCE, or ASSUMPTION; a FACT
-  must cite a source or a user-supplied material.
+- In the conclusion, from the Conclusion section on, label every claim FACT,
+  INFERENCE, or ASSUMPTION; a FACT must cite a source or a user-supplied
+  material. The overview before it stays in plain words, without labels.
 
 ## Boundaries
 

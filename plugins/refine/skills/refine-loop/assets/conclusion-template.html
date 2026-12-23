@@ -4,9 +4,15 @@
   {{...}} placeholder and every instruction comment, and keeps the CSS as is.
   - Set lang to the brief's language (e.g. ja, en).
   - The file must stay self-contained: no scripts, no external stylesheets,
-    fonts, images, or any other remote resource. Relative <a href> links to
-    session files (rounds/r03/synthesis.md, materials/papers/index.md) are fine.
-  - Every claim carries one label badge:
+    fonts, images, or any other remote resource (inline <svg> is fine).
+    Relative <a href> links to session files (rounds/r03/synthesis.md,
+    materials/papers/index.md) are fine.
+  - Write for a reader new to the problem, in three layers: an overview in
+    plain words (TL;DR, background, key ideas), then the argument (conclusion
+    to next actions), then details and reference. Each section uses only plain
+    words and what earlier sections explained.
+  - The overview carries no label badges, citations, round or idea IDs, or
+    role names. From the Conclusion on, every claim carries one label badge:
       <span class="label fact">FACT</span>
       <span class="label inference">INFERENCE</span>
       <span class="label assumption">ASSUMPTION</span>
@@ -81,6 +87,10 @@
   .cite::before { content: "["; }
   .cite::after { content: "]"; }
   .minority { border-left: 3px solid var(--assumption); padding-left: 1rem; }
+  .more { font-size: 0.85rem; white-space: nowrap; }
+  figure.diagram { margin: 1rem 0 1.25rem; }
+  figure.diagram svg { display: block; max-width: 100%; height: auto; }
+  figure.diagram figcaption { color: var(--muted); font-size: 0.88rem; margin-top: 0.4rem; }
   table { border-collapse: collapse; width: 100%; margin: 0.5rem 0 1rem; font-size: 0.92rem; }
   th, td { border: 1px solid var(--rule); padding: 0.45rem 0.6rem; text-align: left; vertical-align: top; }
   th { background: var(--panel); }
@@ -111,12 +121,14 @@
     <ol>
       <li><a href="#tldr">TL;DR</a></li>
       <li><a href="#background">{{Problem and background}}</a></li>
+      <li><a href="#ideas">{{Key ideas}}</a></li>
       <li><a href="#conclusion">{{Conclusion}}</a></li>
       <li><a href="#rationale">{{Rationale}}</a></li>
       <li><a href="#alternatives">{{Alternatives considered}}</a></li>
       <li><a href="#risks">{{Risks, pre-mortem, kill criteria}}</a></li>
       <li><a href="#open">{{Open questions and minority positions}}</a></li>
       <li><a href="#next">{{Next actions}}</a></li>
+      <li><a href="#details">{{Details}}</a></li>
       <li><a href="#glossary">{{Glossary}}</a></li>
       <li><a href="#appendix">{{Appendix}}</a></li>
       <li><a href="#sources">{{Sources}}</a></li>
@@ -126,16 +138,32 @@
   <section id="tldr">
     <h2>TL;DR</h2>
     <div class="tldr">
-      <!-- 3–5 sentences: the question, the one recommendation, the main reason, the main risk. -->
+      <!-- 3–5 plain sentences for a reader new to the problem: the question, the one
+           recommendation, the main reason, the main risk, and what the reader is asked
+           to decide, if anything. No badges, citations, or IDs. -->
       <p>{{tldr}}</p>
     </div>
   </section>
 
   <section id="background">
     <h2>{{Problem and background}}</h2>
-    <!-- The problem as the brief states it, the success criteria, the constraints,
-         and the context a newcomer needs. -->
+    <!-- Start from what a newcomer knows: the situation and why it matters, the goal
+         and the success criteria, the constraints. Plain words; no badges or IDs. -->
     <p>{{background}}</p>
+  </section>
+
+  <section id="ideas">
+    <h2>{{Key ideas}}</h2>
+    <!-- The few concepts, mechanisms, or trade-offs the conclusion rests on. Explain
+         each plainly (what it is, why it matters here) before any formal definition.
+         Add a simple inline SVG diagram where a structure or a flow is easier to see
+         than to read; delete the figure otherwise. No badges or IDs. -->
+    <h3>{{idea}}</h3>
+    <p>{{plain explanation}}</p>
+    <figure class="diagram">
+      <svg viewBox="0 0 640 160" role="img" aria-label="{{what the diagram shows}}"><!-- {{diagram}} --></svg>
+      <figcaption>{{what the diagram shows}}</figcaption>
+    </figure>
   </section>
 
   <section id="conclusion">
@@ -148,9 +176,11 @@
 
   <section id="rationale">
     <h2>{{Rationale}}</h2>
+    <!-- The main reasons, a short paragraph each, most important first; each links to
+         its subsection in Details, where the evidence and the specifics are. -->
     <ul>
-      <li><span class="label fact">FACT</span>{{claim with source}} <a class="cite" href="materials/papers/index.md">P1</a></li>
-      <li><span class="label inference">INFERENCE</span>{{claim, and what it is inferred from}}</li>
+      <li><span class="label fact">FACT</span>{{claim with source}} <a class="cite" href="materials/papers/index.md">P1</a> <a class="more" href="#d-1">{{Details}}</a></li>
+      <li><span class="label inference">INFERENCE</span>{{claim, and what it is inferred from}} <a class="more" href="#d-2">{{Details}}</a></li>
       <li><span class="label assumption">ASSUMPTION</span>{{claim, and what would falsify it}}</li>
     </ul>
   </section>
@@ -191,6 +221,16 @@
   <section id="next">
     <h2>{{Next actions}}</h2>
     <ol><li>{{concrete action, owner if known}}</li></ol>
+  </section>
+
+  <section id="details">
+    <h2>{{Details}}</h2>
+    <!-- For a reader who wants to check the reasoning: one subsection per topic of Key
+         ideas and Rationale, in their order. The mechanisms, numbers, worked examples,
+         the evidence behind each reason, research findings, and what each round settled
+         (round IDs and role names explained where they appear). -->
+    <h3 id="d-1">{{topic}}</h3>
+    <p><span class="label fact">FACT</span>{{specifics and evidence}} <a class="cite" href="rounds/r01/synthesis.md">R1</a></p>
   </section>
 
   <section id="glossary">

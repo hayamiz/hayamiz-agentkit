@@ -372,40 +372,75 @@ role or critique transcripts. Written in `brief_lang`; working terms are mapped
 back through the glossary. It must be **self-contained**: a reader with no
 access to the process log or any prior context understands it.
 
-Sections, in this order:
+It is written for a capable reader who is new to the problem: they know none of
+its background, its terms, or the session. It starts with a rough picture in
+plain words and goes deeper section by section; the detailed explanations and
+the concrete material of the study come last. A reader who stops after any
+section has a correct, if coarser, picture.
 
-1. TL;DR
-2. Problem and background
-3. Conclusion
-4. Rationale
-5. Alternatives considered and why they were rejected
-6. Risks, pre-mortem, and kill criteria
-7. Open questions and minority positions
-8. Next actions
-9. Glossary
-10. Appendix — the preset appendix (`roles.md`)
-11. Sources — rounds, papers, and materials cited
+Sections, in this order, in three layers:
+
+*Overview — plain words for a newcomer*
+
+1. TL;DR — 3–5 sentences: the question, the recommendation, the main reason,
+   the main risk, and what the reader is asked to decide, if anything.
+2. Problem and background — the situation and why it matters, the goal and
+   the success criteria, the constraints; start from what a newcomer knows.
+3. Key ideas — the few concepts, mechanisms, or trade-offs the conclusion rests
+   on, each explained plainly (what it is, why it matters here) before any
+   formal definition; a simple diagram where a structure or a flow is easier
+   to see than to read.
+
+*The argument — labels and citations from here on*
+
+4. Conclusion
+5. Rationale — the main reasons, a short paragraph each, each linking to its
+   subsection in Details
+6. Alternatives considered and why they were rejected
+7. Risks, pre-mortem, and kill criteria
+8. Open questions and minority positions
+9. Next actions
+
+*Details and reference*
+
+10. Details — the deeper explanations and the concrete material of the study:
+    mechanisms, numbers, worked examples, the evidence behind each reason,
+    research findings, and what each round settled; one subsection per topic of
+    Key ideas and Rationale, in their order.
+11. Glossary
+12. Appendix — the preset appendix (`roles.md`)
+13. Sources — rounds, papers, and materials cited
 
 Rules:
 
-- Every claim carries one label: **FACT** (backed by a cited source or a
-  user-supplied material), **INFERENCE** (reasoned from facts; say from what),
-  or **ASSUMPTION** (taken as given; say what would falsify it). A FACT without
-  a source is relabelled ASSUMPTION.
+- Big picture before details. Each section uses only plain words and what
+  earlier sections have explained. Introduce a concept in one plain sentence
+  before its formal definition, symbol, or abbreviation. A specific (a number,
+  a configuration, a mechanism's name) appears first where the argument needs
+  it, and in full in Details.
+- The overview (1–3) carries no labels, citations, round or idea IDs, or role
+  names. Every claim it makes beyond the brief is argued, labelled, and cited
+  from the Conclusion on.
+- From the Conclusion on, every claim carries one label: **FACT** (backed by a
+  cited source or a user-supplied material), **INFERENCE** (reasoned from
+  facts; say from what), or **ASSUMPTION** (taken as given; say what would
+  falsify it). A FACT without a source is relabelled ASSUMPTION.
 - Citations: `R3` links to `rounds/r03/synthesis.md`; `P2` links to the
   `materials/papers/index.md` row. Claims resting on a `needs-user` paper say
   "abstract only", and its Sources entry says "full text not verified". The
   document must read fine without following any link.
 - Minority positions are kept, with what would make them win.
-- Define every term at first use or in the Glossary; no session jargon
-  (round numbers, role slugs) without explanation.
+- Define every term at first use and in the Glossary. Session jargon (round
+  numbers, role slugs) appears only in Details and Sources, explained.
 
 Formats:
 
 - `html` (default) — start from `conclusion-template.html`; keep its inline CSS;
   set `<html lang>` to `brief_lang`. One self-contained file: no scripts, no
-  external stylesheets, fonts, images, or other remote resources;
-  print-friendly. Links (`<a href>`) to the session files are fine.
+  external stylesheets, fonts, images, or other remote resources (inline SVG
+  diagrams are fine); print-friendly. Links (`<a href>`) to the session files
+  are fine. When the `local-page` plugin is enabled, the facilitator shows it
+  as a local page (SKILL.md §7).
 - `md` — the same sections as Markdown headings; labels as `**[FACT]**` etc.
 - `artifact` — the HTML file, then published with the Artifact tool by the
   facilitator. The file stays on disk either way.
