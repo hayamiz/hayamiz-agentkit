@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>local page browser check</title>
+<style>
+  body { margin: 0; font: 15px/1.6 system-ui, sans-serif; background: #f7f7f4; color: #1b1f24; }
+  main { max-width: 40rem; margin: 0 auto; padding: 24px 16px; min-height: 2600px; }
+  fieldset { border: 1px solid #c9d0d8; border-radius: 8px; }
+  label { display: block; padding: 6px 0; }
+  #page-bar { position: fixed; right: 12px; bottom: 12px; display: flex; gap: 8px; align-items: center;
+    padding: 6px 10px; border: 1px solid #c9d0d8; border-radius: 8px; background: #fff; }
+  @media (prefers-color-scheme: dark) {
+    body { background: #14181d; color: #e5e9ee; }
+    #page-bar { background: #1b2027; border-color: #3a434d; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <h1>Browser check page</h1>
+  <p>One question. The answer is saved through <code>window.claude.use("db")</code>, the page hands its own JSON to
+    <code>window.localPage.collect</code>, and it has its own toolbar fixed at the bottom right.</p>
+  <fieldset>
+    <legend>D1 Which files?</legend>
+    <label><input type="radio" name="D1" id="D1-all" value="all"> All files</label>
+    <label><input type="radio" name="D1" id="D1-some" value="some"> Some files</label>
+  </fieldset>
+</main>
+<script>
+(function () {
+  "use strict";
+  var answers = {}, store = null;
+  window.sample = { dbReady: false };
+  if (window.localPage) {
+    window.localPage.collect = function () { return { format: "sample/v1", answers: JSON.parse(JSON.stringify(answers)) }; };
+  }
+  function paint() {
+    Array.prototype.forEach.call(document.querySelectorAll('input[name="D1"]'), function (i) {
+      i.checked = !!answers.D1 && answers.D1.value === i.value;
+    });
+  }
+  document.addEventListener("change", function (e) {
+    var t = e.target;
+    if (t.name !== "D1" || !t.checked) return;
+    answers.D1 = { value: t.value };
+    if (store) store.collection("decisions").doc("D1").set({ choice: t.value });
+  });
+  var c = window.claude;
+  if (c && typeof c.use === "function") {
+    c.use("db").then(function (db) {
+      if (!db) return;
+      store = db;
+      db.collection("decisions").onSnapshot(function (snap) {
+        snap.docChanges().forEach(function (ch) {
+          if (ch.type === "removed") delete answers[ch.doc.id];
+          else answers[ch.doc.id] = { value: ch.doc.data().choice };
+        });
+        if (!snap.metadata.fromCache) window.sample.dbReady = true;
+        paint();
+      });
+    });
+  }
+  function toolbar() {
+    var b = document.createElement("div");
+    b.id = "page-bar";
+    b.innerHTML = '<span>Page toolbar</span><button type="button">Copy JSON</button>';
+    document.body.appendChild(b);
+  }
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", toolbar); else toolbar();
+})();
+</script>
+</body>
+</html>

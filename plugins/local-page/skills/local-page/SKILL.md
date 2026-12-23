@@ -9,10 +9,11 @@ argument-hint: "[page.html]"
 One per-user daemon on `127.0.0.1` serves the page with a small script injected
 at the top of `<head>`:
 
-- a stand-in for the artifact db, `window.claude.use("db")`, so pages made with
-  the work-artifacts kit save their answers as they do in an artifact (only when
-  `window.claude` is not already defined);
-- a bar at the bottom left with **Return to Claude** and **Approve** and a note;
+- a stand-in for the artifact db, `window.claude.use("db")`, so a page written
+  for an artifact saves its answers as it does there (only when `window.claude`
+  is not already defined);
+- a bar at the bottom left with **Return to Claude** and **Approve** and a note
+  (it moves up where it would cover a bar the page fixes at the bottom);
 - live reload when the page file changes, keeping the scroll position.
 
 `local-page open` blocks until the user presses one of the two buttons, then
@@ -21,8 +22,8 @@ prints the result JSON on stdout.
 ## Steps
 
 1. **Write the page** as a complete HTML document: where the project's CLAUDE.md
-   says such pages go, otherwise in the session's scratchpad. Pages made with
-   the work-artifacts kit work as they are. Images, CSS, JS, fonts, PDF and CSV
+   says such pages go, otherwise in the session's scratchpad. A page written
+   for an artifact works as it is. Images, CSS, JS, fonts, PDF and CSV
    files next to the page are served by relative path; nothing outside the
    page's directory and no dot files.
 2. **Start the wait in the background:**
@@ -56,13 +57,14 @@ prints the result JSON on stdout.
   "page": "<title>", "path": "/abs/page.html", "url": "http://localhost:47900/p/<id>/page.html",
   "round": 2, "action": "return | approve", "note": "<the bar's note>",
   "returned_at": "2026-12-23T10:15:00+09:00", "skipped_unread": 0,
-  "payload": "<work-artifacts/v1 JSON from the kit, window.localPage.collect(), or null>",
+  "payload": "<what window.localPage.collect() returned, or null>",
   "db": { "<collection>": { "<doc id>": {} } }
 }
 ```
 
-- `payload`: the kit's `WA_KIT.payload()`. A page without the kit can set
-  `window.localPage.collect = () => ({...})` to choose it; otherwise `null`.
+- `payload`: a page (or the script library it uses) hands over its own answers
+  JSON by setting `window.localPage.collect = () => ({...})`; otherwise `null`.
+  `window.localPage` exists only when the page is served as a local page.
 - `db`: everything the page saved through `window.claude.use("db")`.
 - `skipped_unread` > 0: the user returned more than once while nobody was
   waiting; this is the newest of those returns.

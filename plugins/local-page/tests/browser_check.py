@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
-"""Browser check of the injected client against the work-artifacts kit sample (Playwright).
+"""Browser check of the injected client against sample_page.html (Playwright).
 
-Usage: browser_check.py KIT_SAMPLE_HTML [SCREENSHOT_DIR]
-Prints OK/NG per check; exits 1 on any NG. Run it in the Playwright container (see the plan, Task 6).
+sample_page.html saves its answer through window.claude.use("db"), hands its own JSON to
+window.localPage.collect, and has its own toolbar fixed at the bottom right.
+
+Usage: browser_check.py [SCREENSHOT_DIR]
+Prints OK/NG per check; exits 1 on any NG. Run it where the playwright Python package and Chromium are
+installed, e.g. the mcr.microsoft.com/playwright/python image.
 """
 import json
 import os
@@ -19,7 +23,12 @@ from playwright.sync_api import sync_playwright
 
 HERE = Path(__file__).resolve().parent
 ENTRY = HERE.parent / "scripts" / "local-page"
-DB_OK = "window.WA_KIT && WA_KIT.state().db === 'ok'"
+SAMPLE = HERE / "sample_page.html"
+DB_OK = "window.sample && window.sample.dbReady === true"
+APART = """(() => { const p = document.getElementById('page-bar'); if (!p) return false;
+    const a = document.getElementById('lp-bar').getBoundingClientRect(), b = p.getBoundingClientRect();
+    return a.bottom <= b.top || a.top >= b.bottom || a.right <= b.left || a.left >= b.right; })()"""
+AT_BOTTOM = "innerHeight - document.getElementById('lp-bar').getBoundingClientRect().bottom <= 16"
 results = []
 
 
@@ -99,30 +108,30 @@ def run_checks(pw, env, page_file, base, reg, shots, daemon):
     pg.on("pageerror", lambda e: errors.append(str(e)))
     pg.goto(url)
 
-    # 1: the kit sees the db stand-in and gets its first snapshot
-    check("1 kit db state is ok", js_true(pg, DB_OK, 10))
+    # 1: the page sees the db stand-in and gets its first snapshot
+    check("1 the page's db is ready", js_true(pg, DB_OK, 10))
 
     # 2: an answer reaches the daemon's db and survives a reload
     try:
-        pg.click("label:has(#wa-D1-all)")
+        pg.click("label:has(#D1-all)")
         stored = poll(lambda: "D1" in call("GET", api + "/db/decisions")["docs"], 5)
         pg.reload()
         js_true(pg, DB_OK, 10)
-        check("2 answer kept in the db across a reload", stored and pg.is_checked("#wa-D1-all"), "stored=%s" % stored)
+        check("2 answer kept in the db across a reload", stored and pg.is_checked("#D1-all"), "stored=%s" % stored)
     except Exception as e:
         check("2 answer kept in the db across a reload", False, e)
 
-    # 3: the return button hands the kit payload and the db to the waiting command
+    # 3: the return button hands the page's collect() and the db to the waiting command
     cli = start_open()
     try:
         pg.click("#lp-return")
         r = finish(cli)
-        ok = (r.get("action") == "return" and r["payload"]["format"] == "work-artifacts/v1"
+        ok = (r.get("action") == "return" and r["payload"]["format"] == "sample/v1"
               and r["payload"]["answers"]["D1"]["value"] == "all" and "D1" in r["db"].get("decisions", {}))
-        check("3 return carries the kit payload and the db", ok, json.dumps(r, ensure_ascii=False)[:200])
+        check("3 return carries the page's payload and the db", ok, json.dumps(r, ensure_ascii=False)[:200])
     except Exception as e:
         cli.kill()
-        check("3 return carries the kit payload and the db", False, e)
+        check("3 return carries the page's payload and the db", False, e)
 
     # 4: approve with a note
     cli = start_open()
@@ -166,8 +175,11 @@ def run_checks(pw, env, page_file, base, reg, shots, daemon):
     except Exception as e:
         check("6 an existing window.claude is kept", False, e)
 
-    # 7: narrow screen: the bar fits, nothing overflows sideways, no page errors
+    # 7: narrow screen: the bar fits, nothing overflows sideways, it sits above the page's own toolbar instead of
+    #    covering it, no page errors; on a wide screen, where they do not meet, it stays at the bottom
     try:
+        low = js_true(pg, AT_BOTTOM, 3)
+        apart = True
         for scheme in ("light", "dark"):
             ctx2 = browser.new_context(viewport={"width": 390, "height": 844}, locale="ja-JP", color_scheme=scheme)
             pg3 = ctx2.new_page()
@@ -177,14 +189,16 @@ def run_checks(pw, env, page_file, base, reg, shots, daemon):
             js_true(pg3, DB_OK, 10)
             fits = pg3.evaluate("""(() => { const r = document.getElementById('lp-bar').getBoundingClientRect();
                 return document.documentElement.scrollWidth <= innerWidth && r.left >= 0 && r.right <= innerWidth; })()""")
+            apart = apart and js_true(pg3, APART, 3)
             if shots:
                 pg3.screenshot(path=str(Path(shots) / ("lp-390-%s.png" % scheme)))
             ctx2.close()
             if not fits:
                 break
-        check("7 the bar fits at 390 px and no page errors", fits and not errors, "fits=%s errors=%s" % (fits, errors[:3]))
+        check("7 the bar fits at 390 px above the page's toolbar, stays low at 1120 px, no page errors",
+              fits and apart and low and not errors, "fits=%s apart=%s low=%s errors=%s" % (fits, apart, low, errors[:3]))
     except Exception as e:
-        check("7 the bar fits at 390 px and no page errors", False, e)
+        check("7 the bar fits at 390 px above the page's toolbar, stays low at 1120 px, no page errors", False, e)
 
     # 8: the daemon restarts and the page changes meanwhile: the open tab still reloads itself
     try:
@@ -254,13 +268,10 @@ class Daemon:
 
 
 def main(argv):
-    if len(argv) < 1:
-        print(__doc__)
-        return 2
-    shots = argv[1] if len(argv) > 1 else None
+    shots = argv[0] if argv else None
     tmp = Path(tempfile.mkdtemp())
     page_file = tmp / "sample.html"
-    shutil.copy(argv[0], str(page_file))
+    shutil.copy(str(SAMPLE), str(page_file))
     port = free_port()
     env = dict(os.environ, LOCAL_PAGE_STATE_DIR=str(tmp / "state"), LOCAL_PAGE_PORT=str(port),
                LOCAL_PAGE_OPEN_CMD="true", PYTHONDONTWRITEBYTECODE="1")

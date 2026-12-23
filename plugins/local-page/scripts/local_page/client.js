@@ -1,6 +1,7 @@
 /* local page client, injected by the local-page daemon at the top of <head>.
    - window.claude.use("db"): a stand-in for the artifact db, backed by the daemon (only when window.claude is undefined)
-   - a bar at the bottom left that returns the page's answers to the waiting Claude session
+   - a bar at the bottom left that returns the page's answers to the waiting Claude session: what
+     window.localPage.collect() returns, if the page sets it, and the page's db
    - live reload when the page file changes, keeping the scroll position
    One event stream per visible tab: a hidden tab closes it (browsers allow only six connections per host)
    and sends a heartbeat instead, so it still counts as open; it reconnects, and reloads if the file
@@ -169,11 +170,10 @@
   }
 
   /* ---------------- return bar ---------------- */
-  var bar, statusEl, noteEl, buttons = [], spacer, busy = false, message = "";
+  var bar, statusEl, noteEl, buttons = [], spacer, ro = null, watched = [], busy = false, message = "";
+  // a page (or its script library) hands its own answers JSON over by setting window.localPage.collect
   function payload() {
-    if (typeof localPage.collect === "function") return localPage.collect();
-    if (window.WA_KIT && typeof window.WA_KIT.payload === "function") return window.WA_KIT.payload();
-    return null;
+    return typeof localPage.collect === "function" ? localPage.collect() : null;
   }
   function fmtTime(iso) {
     var d = new Date(iso);
@@ -229,11 +229,17 @@
     "#lp-approve{color:#8fb0ee;border-color:#8fb0ee}}";
   function place() {
     if (!bar) return;
-    // on a narrow screen, sit above the work-artifacts kit's own bar (bottom right) instead of covering it
-    var kit = document.querySelector(".wa-bar"), lift = 0;
-    if (kit && window.innerWidth < 760) {
-      var r = kit.getBoundingClientRect();
-      if (r.height) lift = window.innerHeight - r.top + 8;
+    // sit above the page's own fixed bars at the bottom of the screen (a toolbar, a reply bar) where the bar
+    // would cover them, as on a narrow screen; overlays that cover much of the screen are not bars
+    var b = bar.getBoundingClientRect(), vh = window.innerHeight, lift = 0, kids = document.body.children;
+    for (var i = 0; i < kids.length; i++) {
+      var el = kids[i];
+      if (el === bar || el === spacer || window.getComputedStyle(el).position !== "fixed") continue;
+      if (ro && watched.indexOf(el) < 0) { watched.push(el); ro.observe(el); }
+      var r = el.getBoundingClientRect();
+      if (!r.width || !r.height || r.height > vh / 3 || r.bottom < vh - 80) continue;
+      if (r.right <= b.left || r.left >= b.right) continue;
+      lift = Math.max(lift, vh - r.top + 8);
     }
     bar.style.bottom = lift ? lift + "px" : "";
     spacer.style.height = (bar.offsetHeight + lift + 24) + "px";
@@ -261,14 +267,13 @@
     document.body.appendChild(spacer);
     document.body.appendChild(bar);
     render();
+    if (window.ResizeObserver) {
+      ro = new ResizeObserver(place);
+      ro.observe(bar);
+    }
+    if (window.MutationObserver) new MutationObserver(place).observe(document.body, { childList: true });
     place();
     window.addEventListener("resize", place);
-    if (window.ResizeObserver) {
-      var ro = new ResizeObserver(place);
-      ro.observe(bar);
-      var kit = document.querySelector(".wa-bar");
-      if (kit) ro.observe(kit);
-    }
   }
   function restoreScroll() {
     var saved = null;
