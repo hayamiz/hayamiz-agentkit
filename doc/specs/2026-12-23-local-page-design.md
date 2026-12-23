@@ -40,17 +40,16 @@ unanswered and the recommendation stands.
 | D8 | Pages that stay artifacts | Default: operations boards and pages shared with others |
 | D9 | Python standard library only | Default: yes |
 | D10 | Host / Origin checks | Default: yes |
-| D11 | Change the work-artifacts kit | Default: no; client.js falls back to `WA_KIT.payload()` |
+| D11 | How a page hands over its own answers JSON | Default: the page sets `window.localPage.collect`; client.js knows no particular script library |
 | D12 | Move ticket-review / refine-loop | Default: later, separately |
 
 ## Intent and why
 
 Claude writes many HTML pages for the user to read, check, decide on or comment
 on: decision sheets, reports, data checks, option comparisons, reviews. Today
-the `work-artifacts` skill (in the user's private env repo,
-`dotclaude/skills/work-artifacts`) keeps each page as a local HTML file (the
-"local copy") and publishes a copy as a claude.ai artifact. Answers come back
-through the artifact's db, or as JSON the user copies and pastes.
+each page is kept as a local HTML file (the "local copy") and a copy is
+published as a claude.ai artifact. Answers come back through the artifact's db,
+or as JSON the user copies and pastes.
 
 Two problems:
 
@@ -75,7 +74,7 @@ waiting, the way crit's Finish Review / Approve buttons do.
    **Approve** on the page, prints the result JSON on stdout, and exits 0.
 2. **Works in any Claude Code session**, Bedrock included: loopback only,
    Python 3 standard library, nothing to install beyond the plugin.
-3. **Existing `work-artifacts` pages answer unchanged.** The served page gets a
+3. **Pages written for an artifact answer unchanged.** The served page gets a
    stand-in for the artifact runtime's `window.claude.use("db")`, backed by a
    file on the server. Answers survive reloads and browser restarts, and the db
    contents go back with the result.
@@ -104,8 +103,8 @@ waiting, the way crit's Finish Review / Approve buttons do.
 - Answers live only in the browser (localStorage), where Claude cannot read them.
 - The server listens on a non-loopback address, or serves files a page did not
   need (dotfiles, files outside the page's directory).
-- A feature that only works with the user's private env. `herdr-open` and the
-  `work-artifacts` kit are optional integrations, never requirements.
+- A feature that only works with the user's private env. `herdr-open` and any
+  script library a page uses are optional integrations, never requirements.
 - Claude moves on before the user returns the page. The skill must make Claude
   wait, as crit's skill does.
 
@@ -130,19 +129,17 @@ waiting, the way crit's Finish Review / Approve buttons do.
   when the port first appears, on top of the `herdr-open` of the page. Check
   this on the real setup and avoid the double open (spec:
   `env/docs/herdr-start-remote.md` §9).
-- **The `work-artifacts` kit's db usage** (`kit/answers.js`), which the
-  stand-in must satisfy:
+- **The artifact db API as pages use it**, which the stand-in must satisfy:
   - `window.claude.use("db")` returns a promise of a namespace `db`.
   - `db.collection(c).doc(id).set(obj)` and `.delete()` return promises; a
-    rejection with `code === "quota_exceeded"` is shown as "full".
+    page may show a rejection with `code === "quota_exceeded"` as "full".
   - `db.collection(c).onSnapshot(next, error)`; `next(snap)` reads
     `snap.docChanges()` (each `{type, doc: {id, data()}}`, `type` including
-    `"removed"`) and `snap.metadata.fromCache`. The kit treats the store as
-    ready once every collection has delivered a snapshot with
+    `"removed"`) and `snap.metadata.fromCache`. A page treats its store as
+    ready once every collection it uses has delivered a snapshot with
     `fromCache === false`.
-  - Collections used: `decisions`, `comments`, `questions`.
-  - `window.WA_KIT.payload()` builds the kit's `work-artifacts/v1` JSON (the
-    same JSON its "copy JSON" button produces).
+  - A page that offers its answers as JSON (a "copy JSON" button) builds that
+    JSON itself; it hands the same JSON over through `window.localPage.collect`.
 
 ## Approaches considered
 
@@ -177,9 +174,9 @@ candidates; the three below were in the first draft:
 
 | Name | Plugin / command | For | Against |
 |---|---|---|---|
-| **local page** (recommended) | `local-page` | Plain; says the one real difference from an artifact (where it is served). Clear to a model choosing between skills without a definition. | `work-artifacts` already says "local HTML" for the local copy; in the new flow that copy is what gets served, so the meanings converge. |
+| **local page** (recommended) | `local-page` | Plain; says the one real difference from an artifact (where it is served). Clear to a model choosing between skills without a definition. | "Local HTML" already names the local copy; in the new flow that copy is what gets served, so the meanings converge. |
 | tray page | `tray` | In-tray image: Claude puts a page in, you hand it back. Short and distinct in conversation. | A metaphor that needs a definition wherever it appears; "tray" also means the system tray. |
-| worksheet | `worksheet` | A sheet you fill in and hand back. | Collides with spreadsheet worksheets and with the decision sheet type in `work-artifacts`. |
+| worksheet | `worksheet` | A sheet you fill in and hand back. | Collides with spreadsheet worksheets and with decision sheets as a kind of page. |
 
 ### Files
 
@@ -229,7 +226,7 @@ local-page stop                                      stop the daemon
 - **Page id** is derived from the absolute path (file stem slug + short hash),
   so opening the same file again reuses its id, answers and results. The db is
   kept across rounds, as an artifact's db is kept across versions at the same
-  URL; the kit's own `round` and `retired` handle changed questions.
+  URL; a page whose questions change marks the old ones itself.
   `open --fresh` clears the db and results, for a file reused for an unrelated
   page. Pages whose file has been gone for 30 days are pruned (designer's call).
 - **Request checks** (designer's call): the `Host` header must name `localhost`,
@@ -241,8 +238,8 @@ local-page stop                                      stop the daemon
   allowed.
 - **Serving.** `/p/<id>/<file name>` serves the page with
   `<script src="/_lp/client.js">` inserted as the first element of `<head>`
-  (before any page script). A file without `<html>`/`<head>` (an artifact copy
-  made by `to_artifact.py`) is wrapped in a minimal skeleton. Other files under
+  (before any page script). A file without `<html>`/`<head>` (such as a page
+  body written for an artifact) is wrapped in a minimal skeleton. Other files under
   the page's directory are served as static assets for relative links (images,
   CSS, JS, JSON, SVG, fonts, PDF, CSV), with no directory listing, no path
   component starting with `.`, and no path that resolves (after symlinks)
@@ -255,14 +252,14 @@ local-page stop                                      stop the daemon
 - **db stand-in.** REST under `/_lp/api/pages/<id>/db/<collection>[/<doc>]`
   (list, set, delete), stored in `db.json`, with changes pushed on the same
   event stream so `onSnapshot` sees them (including changes made in another tab).
-  Behaviour the kit depends on (designer's call, Firestore-like):
+  Behaviour pages depend on (designer's call, Firestore-like):
   `onSnapshot` works for any collection name, including one never written;
   its first snapshot comes as soon as the server answers, with every existing
   doc as `added` and `metadata.fromCache === false` (an empty collection gives
-  an empty first snapshot), so the kit's store becomes ready; every later
+  an empty first snapshot), so a page's store becomes ready; every later
   change, the listener's own writes included, comes as a snapshot with the
-  changed docs only (`added`, `modified`, `removed`). The kit reconciles by
-  `updatedAt`, so echoed writes are harmless.
+  changed docs only (`added`, `modified`, `removed`). A page that reconciles
+  by a timestamp such as `updatedAt` takes echoed writes as harmless.
 - **Return.** `POST /_lp/api/pages/<id>/return` with `{action: "return" |
   "approve", note, payload}`. The server adds the db dump, stores
   `results/<n>.json`, marks it unread, and wakes waiting CLIs.
@@ -292,7 +289,7 @@ local-page stop                                      stop the daemon
   "note": "<free text from the return box>",
   "returned_at": "2026-12-23T15:04:05+09:00",
   "skipped_unread": 0,
-  "payload": { "...": "what the page's collect() returned, e.g. work-artifacts/v1" },
+  "payload": { "...": "what the page's collect() returned" },
   "db": { "decisions": { "D1": {} }, "comments": {}, "questions": {} }
 }
 ```
@@ -304,15 +301,14 @@ collector.
 
 - Defines `window.claude` with `use("db")` **only if `window.claude` is not
   already defined**, so it never shadows a real artifact runtime.
-- Defines `window.localPage = { collect: null }`. A page sets `collect` to a
-  function returning the payload to send. When `collect` is unset and
-  `window.WA_KIT.payload` is a function, client.js uses that (designer's call):
-  `work-artifacts` pages then return their `work-artifacts/v1` JSON with no
-  change to the kit. Duck-typed, so pages without the kit are unaffected.
-- Adds a small fixed bar at the bottom left (the kit's own bar is at the bottom
-  right) showing: whether a Claude session is waiting now, the last return time,
-  a note box, and the buttons **Return to Claude** and **Approve**. Japanese
-  labels when `navigator.language` starts with `ja`, English otherwise.
+- Defines `window.localPage = { collect: null }`. A page, or the script
+  library it uses, sets `collect` to a function returning the payload to send
+  (D11). Its presence also tells a page that it is served as a local page.
+- Adds a small fixed bar at the bottom left showing: whether a Claude session is
+  waiting now, the last return time, a note box, and the buttons **Return to
+  Claude** and **Approve**. Japanese labels when `navigator.language` starts
+  with `ja`, English otherwise. Where the bar would cover a bar the page fixes
+  at the bottom of the screen (as on a narrow screen), it moves above it.
 - After a return the bar shows "Returned at hh:mm" and keeps the buttons
   usable; a later return supersedes an unread one.
 - Reloads on `reload`, keeping the scroll position.
@@ -354,17 +350,6 @@ look now.
   waiting. Neither the skill nor any install step changes the setting on its
   own, as with crit (D7).
 
-### Integration with `work-artifacts` (env repo, separate change)
-
-Outside this repo; the user approves env commits separately.
-
-- `kit/answers.js` needs no change (client.js falls back to
-  `WA_KIT.payload`).
-- `SKILL.md`: artifacts only for the operations board type (T6) and pages to
-  share; every other type defaults to a local page through `/local-page`. The
-  "while artifacts are unavailable" section (manager publishes for us) then
-  covers only operations boards.
-
 ### Testing
 
 - `tests/test_local_page.py` (unittest): run the daemon on a free port with a
@@ -374,10 +359,11 @@ Outside this repo; the user approves env commits separately.
   starts is delivered at once (unread); two waiting CLIs both get it; path
   traversal and dot paths are refused; a foreign `Host` and a cross-origin
   `POST` are refused; the listening socket is on 127.0.0.1.
-- One check in a headless browser with `work-artifacts`' `kit/sample.html`
-  (the Playwright container that `work-artifacts`' `test_kit.py` uses): the kit
-  reports its store as ready, an answer survives a reload, and Return delivers
-  `payload` + `db` to a waiting `open`.
+- One check in a headless browser (Playwright) with `tests/sample_page.html`,
+  a page that saves its answer through the db, sets `window.localPage.collect`
+  and fixes its own toolbar at the bottom right: the page's store becomes
+  ready, an answer survives a reload, Return delivers `payload` + `db` to a
+  waiting `open`, and the bar does not cover the page's toolbar.
 - One check with the user on the real `herdr-start-remote` setup: the page
   opens once in their browser (no second tab for the index), and Return reaches
   the waiting session. The user watches; it needs their attached browser.

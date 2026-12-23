@@ -31,7 +31,7 @@ check.
 - `open` prints `Local page: <url>` on stderr every time, opened or not (D4); stdout carries only the result JSON, UTF-8, `ensure_ascii=False`.
 - Page URLs use `http://localhost:<port>/p/<id>/<percent-encoded file name>`.
 - Result JSON keys, exactly: `format` (`"local-page/v1"`), `page`, `path`, `url`, `round`, `action` (`"return"|"approve"`), `note`, `returned_at` (local time, ISO 8601 with offset), `skipped_unread`, `payload`, `db`.
-- db collection and doc ids must match `^[A-Za-z0-9_.~:@+-]{1,128}$` (the work-artifacts kit's `SAFE_ID`).
+- db collection and doc ids must match `^[A-Za-z0-9_.~:@+-]{1,128}$`.
 - Host header host must be `localhost`, `127.0.0.1` or `[::1]` (any port); on `POST`/`PUT`/`DELETE`, an `Origin` header, when present, must equal `http://<Host header>`; no `Origin` is allowed (D10).
 - `client.js` defines `window.claude` only when it is undefined.
 - Nothing in the plugin or its skill edits `~/.claude/settings.json` without the user's yes (D7).
@@ -137,7 +137,7 @@ Layout under `root/pages/<id>/`: `meta.json`, `db.json` (`{coll: {doc: data}}`),
 **Interfaces:**
 - Produces: `CLIENT_TAG = '<script src="/_lp/client.js"></script>'`; `inject(html: str, tag: str = CLIENT_TAG) -> str`
 
-Rules: ignore `<!-- … -->` when searching; insert right after the first `<head\b[^>]*>` (case-insensitive, not `<header>`); else after `<html\b[^>]*>` as `<head>TAG</head>`; else (a fragment, such as a `to_artifact.py` copy) prepend `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">` + tag. A leading BOM stays first.
+Rules: ignore `<!-- … -->` when searching; insert right after the first `<head\b[^>]*>` (case-insensitive, not `<header>`); else after `<html\b[^>]*>` as `<head>TAG</head>`; else (a fragment, such as a page body written for an artifact) prepend `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">` + tag. A leading BOM stays first.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -340,18 +340,18 @@ sys.exit(main(sys.argv[1:]))
 - Create: `plugins/local-page/scripts/local_page/client.js`, `plugins/local-page/tests/browser_check.py`
 
 **Interfaces:**
-- Consumes: the HTTP API (Tasks 3–4); `window.WA_KIT.payload()` from the work-artifacts kit when present
+- Consumes: the HTTP API (Tasks 3–4); `window.localPage.collect`, when the page sets it
 - Produces, in the page:
   - `window.claude = { use(name) }` only if `window.claude === undefined`; `use("db")` resolves to `{ collection(c) }` with `collection(c).doc(id).set(obj) / .delete()` (Promises; `PUT`/`DELETE`) and `collection(c).onSnapshot(next, error)`: the first snapshot comes from `GET db/<c>` (every doc `added`), later ones from `db` events of that collection; a snapshot is `{ docs, docChanges(), metadata: { fromCache: false } }`, each change `{ type, doc: { id, data() } }`; `use(other)` resolves `null`
   - one `EventSource` per page for `reload`, `state`, `db`
-  - `window.localPage = { collect: null }`; the payload is `collect()` if set, else `WA_KIT.payload()` if that is a function, else `null`
+  - `window.localPage = { collect: null }`; the payload is `collect()` if the page set it, else `null` (D11)
   - a fixed bar at the bottom left, `#lp-bar`, with `#lp-status` (Claude waiting or not, last return time), `#lp-note` (textarea), `#lp-return`, `#lp-approve`; Japanese labels when `navigator.language` starts with `ja` (「Claudeに返す」「承認」「Claudeが待っています」), English otherwise; 44 px targets; no horizontal overflow at 360 px
   - on `reload`: save `scrollY` in `sessionStorage`, `location.reload()`, restore it after load
 
-- [ ] **Step 1: Write `tests/browser_check.py`** (Playwright, standalone script, prints `OK`/`NG` per check, exit 1 on any NG). It starts the daemon with `local-page _serve` (state dir and port from env), registers a copy of the work-artifacts `kit/sample.html` (path from argv) and checks:
-  1. `WA_KIT.state().db == "ok"` within 10 s
-  2. click `label:has(#wa-D1-all)`, reload: the option is still checked and `GET db/decisions` has `D1`
-  3. with `local-page open --no-open` running, click `#lp-return`: its stdout has `action == "return"`, `payload.format == "work-artifacts/v1"`, `payload.answers.D1.value == "all"`, `db.decisions.D1` present
+- [ ] **Step 1: Write `tests/browser_check.py`** (Playwright, standalone script, prints `OK`/`NG` per check, exit 1 on any NG). It starts the daemon with `local-page _serve` (state dir and port from env), registers a copy of `tests/sample_page.html` (a page that saves its answer through `window.claude.use("db")`, sets `window.localPage.collect` and fixes its own toolbar `#page-bar` at the bottom right) and checks:
+  1. the page's `window.sample.dbReady` is true within 10 s
+  2. click `label:has(#D1-all)`, reload: the option is still checked and `GET db/decisions` has `D1`
+  3. with `local-page open --no-open` running, click `#lp-return`: its stdout has `action == "return"`, `payload.format == "sample/v1"`, `payload.answers.D1.value == "all"`, `db.decisions.D1` present
   4. fill `#lp-note` with `ok`, click `#lp-approve`: `action == "approve"`, `note == "ok"`
   5. append a comment to the page file after scrolling to 800 px: the page reloads within 3 s and `scrollY` is within 50 px of 800
   6. after `window.claude = {marker: 1}`, adding `/_lp/client.js` again leaves `window.claude.marker === 1`
@@ -361,9 +361,9 @@ sys.exit(main(sys.argv[1:]))
 ```bash
 SP=<scratch dir>; L=/workspaces/data1/haya-butler/tmp/20261122_ICDE_DEFT/abstract_conclusion_render/pylib
 docker run --rm --network none -v "$PWD/plugins/local-page:/lp:ro" \
-  -v "$(readlink -f ~/.claude/skills/work-artifacts)/kit:/kit:ro" -v $L:/pylib:ro -e PYTHONPATH=/pylib \
+  -v $L:/pylib:ro -e PYTHONPATH=/pylib -e PYTHONDONTWRITEBYTECODE=1 \
   -v /usr/share/fonts:/usr/share/fonts/host:ro mcr.microsoft.com/playwright/python:v1.49.0-noble \
-  python3 /lp/tests/browser_check.py /kit/sample.html
+  python3 /lp/tests/browser_check.py
 ```
 
 The script copies the sample into a temporary directory before registering it (check 5 edits the file).
@@ -409,22 +409,11 @@ def test_skill_frontmatter(self):  # SKILL.md starts with '---', has 'name: loca
 Needs the user at their browser, attached with `herdr-start-remote`. No code
 unless a check fails.
 
-- [ ] **Step 1:** Make a small page in the scratchpad with the work-artifacts kit (`kit_apply.py --parts base.css,answers.js`) and run `scripts/local-page open <page>` in the background with `timeout: 86400000`.
+- [ ] **Step 1:** Make a small page in the scratchpad that saves its answers through `window.claude.use("db")` and sets `window.localPage.collect`, and run `scripts/local-page open <page>` in the background with `timeout: 86400000`.
 - [ ] **Step 2:** Ask the user: did exactly one tab open, on the page (no second tab for the index at `/`)? Is the `Local page:` URL shown in the conversation? If an index tab also opened, `herdr-start-remote` treated the detached daemon as human-started (spec, Constraints): report it and propose adding the daemon to `herdr-start-remote`'s user-facing names or ignoring the port there; decide with the user.
 - [ ] **Step 3:** The user picks an option and presses Return to Claude; check the command ended with the choice in `payload`.
 - [ ] **Step 4:** Edit the page, run `open` again; the user confirms the tab updated by itself and no new tab opened; the user presses Approve; check `action == "approve"`.
 - [ ] **Step 5:** Note the outcome in the spec's status line; commit `docs(local-page): record the real-setup check`.
-
----
-
-### Task 9: work-artifacts skill (env repository)
-
-**Files:**
-- Modify: `/workspaces/data1/.devcontainer/env/dotclaude/skills/work-artifacts/SKILL.md` (another repository; the kit is not changed, D11)
-
-- [ ] **Step 1:** In 「型を選ぶ」 and 「作り方」 step 5, state the split (D8): claude.ai artifacts only for operations boards (T6) and pages shared with others; every other type is written as a complete HTML file and shown with `/local-page` (local page); answers come back from its result JSON (`payload` is the kit's `work-artifacts/v1` JSON).
-- [ ] **Step 2:** Narrow 「artifactが使えない間」 (the manager publishing route) to operations boards.
-- [ ] **Step 3:** Show the user the diff; commit to env only after they approve it (`work-artifacts: show throwaway pages as local pages; artifacts only for operations boards and shared pages`).
 
 ---
 
