@@ -41,7 +41,7 @@ unanswered and the recommendation stands.
 | D9 | Python standard library only | Default: yes |
 | D10 | Host / Origin checks | Default: yes |
 | D11 | How a page hands over its own answers JSON | Default: the page sets `window.localPage.collect`; client.js knows no particular script library |
-| D12 | Move ticket-review / refine-loop | Default: later, separately |
+| D12 | Move ticket-review / refine-loop | Done separately (2026-12-23): each uses a local page by default when the `local-page:local-page` skill is in the session; otherwise it keeps its earlier behaviour |
 
 ## Intent and why
 
@@ -241,7 +241,7 @@ local-page stop                                      stop the daemon
   (before any page script). A file without `<html>`/`<head>` (such as a page
   body written for an artifact) is wrapped in a minimal skeleton. Other files under
   the page's directory are served as static assets for relative links (images,
-  CSS, JS, JSON, SVG, fonts, PDF, CSV), with no directory listing, no path
+  CSS, JS, JSON, SVG, fonts, PDF, CSV, plain text and Markdown), with no directory listing, no path
   component starting with `.`, and no path that resolves (after symlinks)
   outside the page's directory.
 - **Live reload.** A Server-Sent Events stream per page sends `reload` when the

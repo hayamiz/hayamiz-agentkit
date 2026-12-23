@@ -70,6 +70,16 @@ class ServerTest(unittest.TestCase):
         for bad in (".secret.png", "img/.x.png", "../outside.png", "link-out.png", "notes.py"):
             self.assertEqual(http("GET", base + bad)[0], 404, bad)
 
+    def test_markdown_served_as_text(self):
+        # a report page links to the notes it rests on (rounds/r01/synthesis.md)
+        (self.pages / "rounds").mkdir()
+        (self.pages / "rounds" / "notes.md").write_text("# 結論\n", encoding="utf-8")
+        reg = self.register(self.page)
+        st, h, body = http("GET", self.base + "/p/%s/rounds/notes.md" % reg["id"])
+        self.assertEqual(st, 200)
+        self.assertEqual(h["content-type"], "text/plain; charset=utf-8")
+        self.assertEqual(body.decode("utf-8"), "# 結論\n")
+
     def test_missing_page_file_404(self):
         reg = self.register(self.page)
         self.page.unlink()

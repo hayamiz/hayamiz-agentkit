@@ -23,9 +23,9 @@ prints the result JSON on stdout.
 
 1. **Write the page** as a complete HTML document: where the project's CLAUDE.md
    says such pages go, otherwise in the session's scratchpad. A page written
-   for an artifact works as it is. Images, CSS, JS, fonts, PDF and CSV
-   files next to the page are served by relative path; nothing outside the
-   page's directory and no dot files.
+   for an artifact works as it is. Images, CSS, JS, fonts, PDF, CSV, text and
+   Markdown files next to the page are served by relative path; nothing outside
+   the page's directory and no dot files.
 2. **Start the wait in the background:**
 
    ```
