@@ -4,8 +4,9 @@
 sample_page.html saves its answer through window.claude.use("db"), hands its own JSON to
 window.localPage.collect, and has its own toolbar fixed at the bottom right.
 
-Usage: browser_check.py [SCREENSHOT_DIR]
-Prints OK/NG per check; exits 1 on any NG. Run it where the playwright Python package and Chromium are
+Usage: browser_check.py [--part base|chat] [SCREENSHOT_DIR]
+"base" checks the db stand-in, the return and the live reload; "chat" the conversation box. Without --part, both;
+the parts share nothing, so they can run at the same time. Prints OK/NG per check; exits 1 on any NG. Run it where the playwright Python package and Chromium are
 installed, e.g. the mcr.microsoft.com/playwright/python image.
 """
 import json
@@ -138,6 +139,7 @@ def run_checks(pw, env, page_file, base, reg, shots, daemon):
     try:
         pg.fill("#lp-note", "ok")
         pg.click("#lp-approve")
+        pg.click("text=コメントを付けて承認")
         r = finish(cli)
         check("4 approve carries the note", r.get("action") == "approve" and r.get("note") == "ok", r)
     except Exception as e:
@@ -224,7 +226,7 @@ def run_checks(pw, env, page_file, base, reg, shots, daemon):
         last = tabs[-1]
         js_true(last, DB_OK, 10)
         last.click("#lp-return")
-        sent = js_true(last, "/返しました|Returned/.test(document.getElementById('lp-status').textContent)", 10)
+        sent = js_true(last, "/未読|届きました/.test(document.getElementById('lp-bar').shadowRoot.getElementById('lp-log').textContent)", 10)
         count = [p for p in call("GET", base + "/_lp/api/pages")["pages"] if p["id"] == reg["id"]][0]["tabs"]
         tabs[0].evaluate(SHOW)
         back = js_true(tabs[0], "window.localPage.connected === true", 10)
@@ -234,6 +236,210 @@ def run_checks(pw, env, page_file, base, reg, shots, daemon):
         check("9 seven tabs: the seventh loads and returns; hidden tabs still count", False, e)
     for t in tabs:
         t.close()
+    browser.close()
+
+
+REPLY = """answer: It reads **every row** <img src=x onerror="window.__xss = 1">
+
+- change: named the storage in [Cost](#cost)
+- see [the old part](#nope) and [this](javascript:alert(1)), `code`
+"""
+
+
+def run_chat_checks(pw, env, page_file, base, reg, shots, daemon):
+    api = base + "/_lp/api/pages/" + reg["id"]
+    env = dict(env, CLAUDE_CODE_SESSION_ID="s1", CLAUDE_PID=str(os.getpid()))
+    reply = page_file.parent / "reply.md"
+    browser = pw.chromium.launch()
+    ctx = browser.new_context(viewport={"width": 1120, "height": 800}, locale="ja-JP")
+    ctx.set_default_timeout(5000)
+    ctx.grant_permissions(["clipboard-read", "clipboard-write"])
+    pg = ctx.new_page()
+    errors = []
+    pg.on("pageerror", lambda e: errors.append(str(e)))
+
+    def waiting():
+        return any(p["id"] == reg["id"] and p["waiting"] for p in call("GET", base + "/_lp/api/pages")["pages"])
+
+    def start_open(text=None):
+        args = [sys.executable, str(ENTRY), "open", str(page_file), "--no-open"]
+        if text:
+            reply.write_text(text, encoding="utf-8")
+            args += ["--reply", str(reply)]
+        cli = subprocess.Popen(args, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        clis.append(cli)
+        poll(waiting, 10)
+        return cli
+
+    def finish(cli):
+        return json.loads(cli.communicate(timeout=20)[0].decode("utf-8"))
+
+    def hook(event):
+        call("POST", base + "/_lp/api/session-event", {"session": "s1", "event": event, "at": time.time()}, daemon.token())
+
+    def has(sel, text, timeout=5, page=None):
+        return poll(lambda: text in (page or pg).inner_text(sel), timeout)
+
+    def shot(name, page=None):
+        if shots:
+            (page or pg).screenshot(path=str(Path(shots) / ("chat-%s.png" % name)))
+
+    def edit():
+        pg.evaluate("window.__lpMark = 1")
+        with open(str(page_file), "a", encoding="utf-8") as fh:
+            fh.write("\n<!-- edited -->\n")
+        return js_true(pg, "window.__lpMark === undefined && document.readyState === 'complete' && !!document.getElementById('lp-bar')", 5)
+
+    def step(name, fn):
+        try:
+            bad = [k for k, ok in fn().items() if not ok]
+            check(name, not bad and not errors, "failed: %s errors: %s" % (bad, errors[:3]))
+        except Exception as e:
+            check(name, False, e)
+
+    clis = []
+    pg.goto(base + "/p/%s/%s" % (reg["id"], page_file.name))
+    pg.wait_for_selector("#lp-return")
+
+    def conversation():
+        empty = not pg.is_visible("#lp-log") and not pg.is_visible("#lp-open")
+        cli = start_open()
+        wait = has("#lp-status", "Claudeが待っています")
+        pg.fill("#lp-note", "なぜ遅い？")
+        pg.keyboard.press("Control+Enter")
+        r = finish(cli)
+        ok = {"no messages at first": empty, "waiting": wait, "note": r["note"] == "なぜ遅い？", "messages": len(r["messages"]) == 1,
+              "stays": has("#lp-log", "なぜ遅い？") and has("#lp-log", "Claudeに届きました"), "thinking": has("#lp-status", "Claudeが考え中です") and has("#lp-status", "秒経過）"),
+              "input cleared": pg.input_value("#lp-note") == ""}
+        shot("thinking")
+        return ok
+
+    def replying():
+        start_open(REPLY)
+        ok = {"labels": has("#lp-log", "回答") and has("#lp-log", "修正"), "bold": pg.locator("#lp-log b").inner_text() == "every row",
+              "html is text": "<img" in pg.inner_text("#lp-log") and pg.locator("#lp-log img").count() == 0 and pg.evaluate("window.__xss === undefined"),
+              "missing target": "（今の版にはありません）" in pg.inner_text("#lp-log"), "no script link": pg.locator("#lp-log a").count() == 2,
+              "waiting again": has("#lp-status", "Claudeが待っています")}
+        shot("reply")
+        pg.click("#lp-log a >> text=Cost")
+        ok["link opens and shows the place"] = js_true(pg, "(() => { const c = document.getElementById('cost'), y = c.getBoundingClientRect().top; return c.open && y >= 0 && y < 200; })()", 3)
+        return ok
+
+    def draft():
+        other = ctx.new_page()  # a second tab whose text is sent or cleared must not take this tab's text along
+        other.goto(pg.url)
+        pg.bring_to_front()
+        pg.fill("#lp-note", "書きかけ")
+        other.fill("#lp-note", "別のタブ")
+        other.fill("#lp-note", "")
+        other.close()
+        pg.evaluate("document.getElementById('lp-bar').shadowRoot.getElementById('lp-note').setSelectionRange(2, 2)")
+        ok = {"reloaded": edit()}
+        ok["draft"] = pg.input_value("#lp-note") == "書きかけ"
+        ok["caret"] = pg.evaluate("(() => { const n = document.getElementById('lp-bar').shadowRoot.activeElement; return !!n && n.id === 'lp-note' && n.selectionStart === 2; })()")
+        ok["conversation"] = has("#lp-log", "なぜ遅い？")
+        return ok
+
+    def asking():
+        pg.click("#lp-approve")
+        ok = {"asks": has("#lp-strip", "コメントが入力されています")}
+        shot("ask")
+        pg.click("text=承認せずに返す")
+        r = finish(clis[-1])
+        ok["returned, not approved"] = (r["action"], r["note"], r["approved"]) == ("return", "書きかけ", False)
+        return ok
+
+    def approving():
+        pg.click("#lp-approve")  # while Claude works on the return
+        ok = {"not received yet": has("#lp-strip", "（Claudeには未着）"), "unread": has("#lp-log", "未読（Claudeが次に待つと届きます）")}
+        cli = start_open()
+        ok["delivered at once"] = finish(cli)["approved"] and poll(lambda: "未着" not in pg.inner_text("#lp-strip"), 5)
+        ok["band"] = has("#lp-approved div", "承認済み")
+        ok["tab title"] = pg.title().startswith("✓ ")
+        shot("approved")
+        ok["reloaded"] = edit()
+        ok["updated since"] = has("#lp-strip", "承認後に更新あり") and has("#lp-approved div", "承認後に更新あり")
+        shot("stale")
+        pg.fill("#lp-note", "残る")
+        pg.click("text=今の版を承認")
+        ok["approved again"] = poll(lambda: "承認後に更新あり" not in pg.inner_text("#lp-strip"), 5)
+        ok["draft kept"] = pg.input_value("#lp-note") == "残る"
+        pg.fill("#lp-note", "")
+        flex = ctx.new_page()
+        flex.add_init_script("addEventListener('DOMContentLoaded', () => { document.body.style.display = 'flex'; })")
+        flex.goto(pg.url)
+        ok["no band in a flex body"] = has("#lp-strip", "承認済み", page=flex) and flex.locator("#lp-approved").count() == 0
+        flex.close()
+        return ok
+
+    def revoking():
+        finish(start_open())
+        cli = start_open("承認を受け取りました。")
+        ok = {"waits in the background": has("#lp-status", "Claudeは裏で待っています")}
+        pg.click("#lp-unapprove")
+        ok["asks for the reason"] = has("#lp-strip", "承認を解除します") and pg.inner_text("#lp-return") == "解除して返す" and pg.is_visible("#lp-approved")
+        shot("revoke")
+        pg.fill("#lp-note", "戻して")
+        pg.click("#lp-return")
+        r = finish(cli)
+        ok["result"] = (r["action"], r["note"], r["approved"]) == ("unapprove", "戻して", False)
+        ok["gone from the page"] = poll(lambda: pg.locator("#lp-approved").count() == 0 and not pg.title().startswith("✓") and pg.is_visible("#lp-approve"), 5)
+        return ok
+
+    def folding():
+        pg.click("#lp-fold")
+        cli = start_open("- change: put it back")
+        ok = {"stays folded": has("#lp-bar .bar >> visible=true", "新着") and not pg.is_visible("#lp-log")}
+        shot("folded")
+        pg.click("#lp-open")
+        ok["opens"] = has("#lp-log", "put it back")
+        cli.kill()  # as at the time limit
+        ok["not waiting soon after"] = has("#lp-status", "考え中", 6)
+        return ok
+
+    def states():
+        hook("Stop")
+        ok = {"away": has("#lp-status", "このページを待っていません")}
+        shot("away")
+        hook("SessionEnd")
+        ok["gone"] = has("#lp-status", "セッションは終了しています")
+        shot("gone")
+        pg.click("text=再開コマンドをコピー")
+        ok["resume command"] = has("#lp-status", "コピーしました") and "claude --resume s1" in pg.evaluate("navigator.clipboard.readText()")
+        pg.fill("#lp-note", "切断中")
+        daemon.stop()
+        ok["offline"] = has("#lp-status", "サーバにつながりません", 8) and pg.is_disabled("#lp-return")
+        shot("offline")
+        daemon.start()
+        ok["back"] = has("#lp-status", "セッションは終了しています", 10) and pg.is_enabled("#lp-return") and pg.input_value("#lp-note") == "切断中"
+        return ok
+
+    def narrow():
+        ok = {}
+        for scheme in ("light", "dark"):
+            c = browser.new_context(viewport={"width": 390, "height": 844}, locale="ja-JP", color_scheme=scheme)
+            p = c.new_page()
+            p.on("pageerror", lambda e: errors.append(str(e)))
+            p.goto(pg.url)
+            ok["latest reply shown " + scheme] = has("#lp-log", "put it back", page=p)
+            ok["fits " + scheme] = p.evaluate("document.documentElement.scrollWidth <= innerWidth") and js_true(p, APART, 3)
+            shot("390-" + scheme, p)
+            if scheme == "light":
+                p.click("text=会話全体")
+                shot("390-all", p)
+                p.click("#lp-log a >> text=Cost")
+                ok["link folds the box"] = poll(lambda: not p.is_visible("#lp-log"), 3)
+            c.close()
+        return ok
+
+    for name, fn in (("a conversation stays on the page", conversation), ("b a reply is drawn as text with links", replying),
+                     ("c a live reload keeps the draft", draft), ("d approve with text asks first", asking),
+                     ("e approval is a state of the page", approving), ("f an approval can be revoked", revoking),
+                     ("g a folded box stays folded", folding), ("h Claude's states", states), ("i narrow screen", narrow)):
+        step(name, fn)
+    for c in clis:
+        c.kill()
+        c.communicate()
     browser.close()
 
 
@@ -267,28 +473,37 @@ class Daemon:
         return self.start()
 
 
-def main(argv):
-    shots = argv[0] if argv else None
+def run_part(run, shots):
     tmp = Path(tempfile.mkdtemp())
     page_file = tmp / "sample.html"
     shutil.copy(str(SAMPLE), str(page_file))
     port = free_port()
-    env = dict(os.environ, LOCAL_PAGE_STATE_DIR=str(tmp / "state"), LOCAL_PAGE_PORT=str(port),
+    outer = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE")}
+    env = dict(outer, LOCAL_PAGE_STATE_DIR=str(tmp / "state"), LOCAL_PAGE_PORT=str(port),
                LOCAL_PAGE_OPEN_CMD="true", PYTHONDONTWRITEBYTECODE="1")
     base = "http://localhost:%d" % port
     daemon = Daemon(env, base, tmp / "state")
     try:
         if not daemon.start():
-            print("NG  daemon did not start")
-            return 1
+            check("the daemon starts", False)
+            return
         reg = call("POST", base + "/_lp/api/pages", {"path": str(page_file)}, daemon.token())
         with sync_playwright() as pw:
-            run_checks(pw, env, page_file, base, reg, shots, daemon)
+            run(pw, env, page_file, base, reg, shots, daemon)
     finally:
         daemon.stop()
         shutil.rmtree(str(tmp), ignore_errors=True)
+
+
+def main(argv):
+    parts = {"base": (run_checks, 9), "chat": (run_chat_checks, 9)}
+    if argv[:1] == ["--part"]:
+        parts = {argv[1]: parts[argv[1]]}
+        argv = argv[2:]
+    for run, _ in parts.values():
+        run_part(run, argv[0] if argv else None)
     print("%d/%d OK" % (sum(results), len(results)))
-    return 0 if len(results) == 9 and all(results) else 1
+    return 0 if len(results) == sum(n for _, n in parts.values()) and all(results) else 1
 
 
 if __name__ == "__main__":

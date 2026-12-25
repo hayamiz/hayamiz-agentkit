@@ -1,0 +1,6 @@
+#!/bin/sh
+# Claude Code hook: report a turn's start or end to the local-page daemon. Runs in every session, so it leaves
+# before starting Python unless this session has opened a local page.
+root="${LOCAL_PAGE_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/local-page}"
+[ -n "$CLAUDE_CODE_SESSION_ID" ] && [ -f "$root/sessions/$CLAUDE_CODE_SESSION_ID.json" ] || exit 0
+exec "$(dirname "$0")/local-page" _hook "$1" "$(date +%s.%N)"

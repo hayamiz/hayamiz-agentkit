@@ -28,7 +28,17 @@ class PackagingTest(unittest.TestCase):
         self.assertRegex(head, r"\ndescription: .+")
 
     def test_entry_is_executable(self):
-        self.assertTrue((ROOT / "plugins/local-page/scripts/local-page").stat().st_mode & 0o111)
+        for name in ("local-page", "session-hook"):
+            self.assertTrue((ROOT / "plugins/local-page/scripts" / name).stat().st_mode & 0o111, name)
+
+    def test_hooks_manifest(self):
+        with open(ROOT / "plugins/local-page/hooks/hooks.json", encoding="utf-8") as fh:
+            hooks = json.load(fh)["hooks"]
+        self.assertEqual(set(hooks), {"SessionStart", "UserPromptSubmit", "Stop", "StopFailure", "Interrupt", "SessionEnd"})
+        for event, groups in hooks.items():
+            h = groups[0]["hooks"][0]
+            self.assertEqual(h["command"], '"${CLAUDE_PLUGIN_ROOT}/scripts/session-hook" ' + event)
+            self.assertTrue(h.get("async") or event == "SessionEnd", event)  # never holds a turn up
 
 
 if __name__ == "__main__":

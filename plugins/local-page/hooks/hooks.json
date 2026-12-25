@@ -1,0 +1,11 @@
+{
+  "description": "Tell the local-page daemon when a session that opened a page starts or ends a turn, so the page can show whether Claude is thinking. Sessions that never opened a page exit at once.",
+  "hooks": {
+    "SessionStart": [{"hooks": [{"type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/session-hook\" SessionStart", "async": true}]}],
+    "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/session-hook\" UserPromptSubmit", "async": true}]}],
+    "Stop": [{"hooks": [{"type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/session-hook\" Stop", "async": true}]}],
+    "StopFailure": [{"hooks": [{"type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/session-hook\" StopFailure", "async": true}]}],
+    "Interrupt": [{"hooks": [{"type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/session-hook\" Interrupt", "async": true}]}],
+    "SessionEnd": [{"hooks": [{"type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/scripts/session-hook\" SessionEnd", "timeout": 5}]}]
+  }
+}

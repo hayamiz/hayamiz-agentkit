@@ -57,7 +57,8 @@ class CliTest(unittest.TestCase):
         rec = self.dir / "rec.sh"
         rec.write_text('#!/bin/sh\necho "$1" >> "%s"\n' % (self.dir / "opened"))
         rec.chmod(0o755)
-        self.env = dict(os.environ, LOCAL_PAGE_STATE_DIR=str(self.state), LOCAL_PAGE_PORT=str(self.port),
+        outer = {k: v for k, v in os.environ.items() if not k.startswith("CLAUDE")}  # the session running the tests
+        self.env = dict(outer, LOCAL_PAGE_STATE_DIR=str(self.state), LOCAL_PAGE_PORT=str(self.port),
                         LOCAL_PAGE_OPEN_CMD=str(rec), PYTHONDONTWRITEBYTECODE="1")
         self.page = self.dir / "a.html"
         self.page.write_text("<html><head><title>A</title></head><body>a</body></html>", encoding="utf-8")
@@ -137,6 +138,96 @@ class CliTest(unittest.TestCase):
         r = json.loads(out)
         self.assertEqual((code, r["round"], r["action"]), (0, 2, "approve"))
 
+    def test_open_with_reply(self):
+        self.give_back_first()
+        reply = self.dir / "reply.md"
+        reply.write_text("answer: はい\n", encoding="utf-8")
+        p = self.start_cli("open", str(self.page), "--no-open", "--reply", str(reply))
+        wait_until(self.waiting)
+        items = json.loads(http("GET", self.api() + "/thread")[2])["items"]
+        self.assertEqual([i["who"] for i in items], ["you", "claude"])
+        self.assertEqual(items[1]["text"], "answer: はい")
+        self.give_back(note="next")
+        self.assertEqual(json.loads(self.finish(p)[1])["messages"][0]["note"], "next")
+        p = subprocess.Popen([sys.executable, str(ENTRY), "open", str(self.page), "--no-open", "--reply", "-"], env=self.env,
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.procs.append(p)
+        p.stdin.write("from stdin".encode())
+        p.stdin.close()
+        p.stdin = None
+        wait_until(self.waiting)
+        self.assertEqual(json.loads(http("GET", self.api() + "/thread")[2])["items"][-1]["text"], "from stdin")
+
+    def give_back_first(self):
+        p = self.start_cli("open", str(self.page), "--no-open")
+        wait_until(self.waiting)
+        self.give_back(note="first")
+        self.assertEqual(self.finish(p)[0], 0)
+
+    def test_reply_missing_or_empty_exit_2(self):
+        empty = self.dir / "empty.md"
+        empty.write_text(" \n")
+        for name in (str(self.dir / "none.md"), str(empty)):
+            r = self.run_cli("open", str(self.page), "--no-open", "--reply", name)
+            self.assertEqual((r.returncode, r.stdout), (2, b""))
+            self.assertIn(b"reply", r.stderr)
+
+    def test_status_command(self):
+        self.assertEqual(self.run_cli("status", str(self.page)).returncode, 1)
+        p = self.start_cli("open", str(self.page), "--no-open")
+        wait_until(self.waiting)
+        self.give_back("approve")
+        self.finish(p)
+        st = json.loads(self.run_cli("status", str(self.page)).stdout)
+        self.assertEqual((st["approved"], st["changed_since"], st["unanswered"]), (True, False, []))
+        self.page.write_text("<p>new</p>", encoding="utf-8")
+        self.assertTrue(json.loads(self.run_cli("status", str(self.page)).stdout)["changed_since"])
+        self.assertIn(b"approved", self.run_cli("list").stdout)
+        self.give_back("unapprove", "stop")
+        st = json.loads(self.run_cli("status", str(self.page)).stdout)
+        self.assertEqual((st["approved"], st["approved_at"], [m["note"] for m in st["unanswered"]]), (False, None, ["stop"]))
+
+    def test_second_open_of_a_session_exits_4(self):
+        env = dict(self.env, CLAUDE_CODE_SESSION_ID="s-1", CLAUDE_PID=str(os.getpid()))
+        first = self.start_cli("open", str(self.page), "--no-open", env=env)
+        wait_until(self.waiting)
+        second = self.start_cli("open", str(self.page), "--no-open", env=env)
+        code, out, err = self.finish(first)
+        self.assertEqual((code, out), (4, b""))
+        self.assertIn(b"newer open", err)
+        self.give_back(note="once")
+        self.assertEqual(json.loads(self.finish(second)[1])["note"], "once")
+
+    def hook(self, event, sid="s-1", **data):
+        env = dict(self.env, CLAUDE_CODE_SESSION_ID=sid, CLAUDE_PID=str(os.getpid()))
+        r = subprocess.run([str(SCRIPTS / "session-hook"), event], env=env, timeout=20, stdout=subprocess.PIPE,
+                           stderr=subprocess.PIPE, input=json.dumps(dict(data, session_id=sid)).encode())
+        self.assertEqual((r.returncode, r.stdout, r.stderr), (0, b"", b""))
+
+    def test_hook_updates_session(self):
+        env = dict(self.env, CLAUDE_CODE_SESSION_ID="s-1", CLAUDE_PID=str(os.getpid()))
+        p = self.start_cli("open", str(self.page), "--no-open", env=env)
+        wait_until(self.waiting)
+        self.give_back(note="q")
+        self.finish(p)
+        claude = lambda: self.page_info()["claude"]  # noqa: E731
+        self.assertEqual(claude(), "thinking")
+        self.hook("Stop", background_tasks=[{"type": "subagent", "status": "running"}])
+        self.assertEqual(claude(), "thinking")
+        self.hook("Stop", background_tasks=[{"type": "shell", "status": "running"}, {"type": "monitor", "status": "running"}])
+        self.assertEqual(claude(), "away")
+        self.hook("UserPromptSubmit")
+        self.hook("SessionStart", source="compact")
+        self.assertEqual(claude(), "thinking")
+        self.run_cli("stop")
+        self.hook("Interrupt")  # with no daemon running, the hook updates the file itself
+        with open(self.state / "sessions" / "s-1.json", encoding="utf-8") as fh:
+            self.assertFalse(json.load(fh)["busy"])
+
+    def test_hook_ignores_other_sessions(self):
+        self.hook("Stop", sid="other")
+        self.assertFalse(self.state.exists())
+
     def test_result_command(self):
         self.assertEqual(self.run_cli("result", str(self.page)).returncode, 1)
         p = self.start_cli("open", str(self.page), "--no-open")
@@ -152,7 +243,7 @@ class CliTest(unittest.TestCase):
         self.give_back()
         self.finish(p)
         self.start_cli("open", str(self.page), "--no-open", "--fresh")
-        wait_until(lambda: (self.page_info() or {}).get("round") == 0 and self.waiting())
+        wait_until(lambda: (self.page_info() or {}).get("last_action", "") is None and self.waiting())
         self.assertEqual(self.run_cli("result", str(self.page)).returncode, 1)
 
     def test_open_missing_file_exit_2(self):

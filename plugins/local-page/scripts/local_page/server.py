@@ -1,4 +1,5 @@
-"""The daemon's HTTP server: pages, assets, the db stand-in API, return/wait and live events."""
+"""The daemon's HTTP server: pages, assets, the db stand-in API, the conversation (return, wait, replies),
+Claude's state and live events."""
 import hmac
 import html
 import json
@@ -6,6 +7,9 @@ import os
 import queue
 import re
 import secrets
+import select
+import shlex
+import socket
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -13,11 +17,11 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 from urllib.parse import quote, unquote, urlsplit
 
-from . import __version__
+from . import __version__, proc
 from .inject import CLIENT_TAG, inject
 from .store import SAFE_ID, Store, now_iso, read_json, write_json
 
-CLIENT_JS = Path(__file__).resolve().parent / "client.js"
+CLIENT_JS = [Path(__file__).resolve().parent / name for name in ("client.js", "chat.js")]  # served as one script
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "[::1]"}
 ASSET_TYPES = {
     ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif",
@@ -32,6 +36,8 @@ _PAGE = re.compile(r"^/p/([^/]+)/(.+)$")
 _API_PAGE = re.compile(r"^/_lp/api/pages/([^/]+)(/.*)?$")
 WAIT_GRACE = 5.0     # a page still counts as "Claude is waiting" this long after a wait request ends
 PING_EVERY = 15.0
+ALIVE_TTL = 3.0      # how long a check that a session's process still runs is reused
+HOOKLESS_THINKING = 600.0  # a session none of whose hooks was heard is not shown as thinking for longer than this
 TAB_TTL = 150.0      # a hidden tab (no event stream) still counts as open this long after its last heartbeat
 
 
@@ -100,9 +106,12 @@ class LocalPageServer(ThreadingHTTPServer):
         self.token = secrets.token_urlsafe(24)  # in daemon.json (mode 0600): only the CLI may register or stop
         self.cond = threading.Condition()
         self.waiters = {}       # type: Dict[str, int]
+        self.wait_key = {}      # type: Dict[tuple, str]  (page, session) -> the key of its newest `open`
         self.wait_ended = {}    # type: Dict[str, float]
         self.seen_mtime = {}    # type: Dict[str, int]  page file mtime last reported to its tabs
         self.tab_seen = {}      # type: Dict[str, Dict[str, float]]  heartbeats of hidden tabs
+        self.shown = {}         # type: Dict[str, str]  what the tabs of a page were last told Claude is doing
+        self.alive_seen = {}    # type: Dict[tuple, tuple]  (pid, start) -> (checked at, alive)
         self.last_request = time.time()
         threading.Thread(target=self._watch, daemon=True).start()
 
@@ -127,13 +136,58 @@ class LocalPageServer(ThreadingHTTPServer):
         reconnects, e.g. after a daemon restart, see that the file changed since it loaded it."""
         last = self.store.last_result(pid)
         mtime = self.file_mtime(pid)
+        version = None if mtime is None else str(mtime)
         return {"waiting": self.is_waiting(pid), "round": self.store.current_round(pid),
                 "last_action": last and last.get("action"), "last_returned_at": last and last.get("returned_at"),
-                "mtime": None if mtime is None else str(mtime)}
+                "mtime": version, "rev": self.store.rev(pid), "approval": self.store.approval(pid, version),
+                "claude": self.claude(pid)}
+
+    def wait_over(self, pid: str, q: Dict[str, str], ready: bool) -> str:
+        """Why the wait of a CLI (its query q) must end without a result, or "". ready: a result is there to take, so
+        look at the Claude process now. A 0.1.x CLI sends none of these fields."""
+        if q.get("key") and self.wait_key.setdefault((pid, q.get("session")), q["key"]) != q["key"]:
+            return "a newer open of this page in the same session took over"
+        if q.get("pid") and not self.alive({"pid": int(q["pid"]), "start": q.get("start")}, ready):
+            return "the Claude process that started this wait is gone"
+        return ""
+
+    def alive(self, rec: dict, now_exactly: bool = False) -> bool:
+        if not rec.get("pid"):
+            return True  # not known: only SessionEnd can tell
+        key, now = (rec["pid"], rec.get("start")), time.time()
+        at, ok = self.alive_seen.get(key, (0.0, False))
+        if now_exactly or now - at > ALIVE_TTL:
+            start = proc.start_time(rec["pid"])
+            ok = bool(start) and start == (rec.get("start") or start)
+            self.alive_seen[key] = (now, ok)
+        return ok
+
+    def claude(self, pid: str) -> dict:
+        """What the Claude session that opened the page is doing: "waiting" on this page; "thinking" (in a turn);
+        "away" (at its prompt); "gone"; "unknown" (not opened by Claude Code, or its hooks are not loaded)."""
+        rec = self.store.session((self.store.meta(pid) or {}).get("session"))
+        if self.is_waiting(pid):
+            return {"status": "waiting"}
+        if rec is None:
+            return {"status": "unknown"}
+        if rec["ended"] or not self.alive(rec):
+            cd = "cd %s && " % shlex.quote(rec["cwd"]) if rec.get("cwd") else ""
+            return {"status": "gone", "resume": cd + "claude --resume " + rec["id"]}
+        if not rec["busy"]:
+            return {"status": "away"}
+        elapsed = max(0.0, time.time() - rec["since"])
+        if not rec["hooked"] and elapsed > HOOKLESS_THINKING:
+            return {"status": "unknown"}
+        return {"status": "thinking", "elapsed": round(elapsed, 1)}
+
+    def publish_state(self, pid: str) -> None:
+        state = self.state(pid)
+        self.shown[pid] = state["claude"]["status"]
+        self.hub.publish(pid, "state", state)
 
     def _watch(self):
-        """Every second: tell the tabs of a page when its file changed (not when it is gone); report waiting changes."""
-        shown = {}  # type: Dict[str, bool]
+        """Every second: tell the tabs of a page when its file changed (not when it is gone); report changes of
+        what Claude is doing."""
         while not self.closed.wait(1.0):
             for pid in self.hub.pids():
                 mtime = self.file_mtime(pid)
@@ -141,10 +195,8 @@ class LocalPageServer(ThreadingHTTPServer):
                 if mtime is not None and seen is not None and mtime != seen:
                     self.seen_mtime[pid] = mtime
                     self.hub.publish(pid, "reload", {"mtime": str(mtime)})
-                waiting = self.is_waiting(pid)
-                if shown.get(pid) != waiting:
-                    shown[pid] = waiting
-                    self.hub.publish(pid, "state", self.state(pid))
+                if self.shown.get(pid) != self.claude(pid)["status"]:
+                    self.publish_state(pid)
 
     def tab_count(self, pid: str) -> int:
         """Open tabs of the page: those with an event stream, and hidden ones that sent a heartbeat lately."""
@@ -233,9 +285,7 @@ class Handler(BaseHTTPRequestHandler):
         if method == "GET" and path == "/":
             return self.index()
         if method == "GET" and path == "/_lp/client.js":
-            if not CLIENT_JS.exists():
-                return self._error(404, "client.js missing")
-            return self._send(200, CLIENT_JS.read_bytes(), ASSET_TYPES[".js"])
+            return self._send(200, b"\n".join(p.read_bytes() for p in CLIENT_JS), ASSET_TYPES[".js"])
         if method == "GET" and path == "/_lp/api/health":
             return self._json(200, {"version": __version__, "pid": os.getpid(), "port": self.server.port})
         if path == "/_lp/api/pages":
@@ -245,6 +295,10 @@ class Handler(BaseHTTPRequestHandler):
                 if not self._token_ok():
                     return self._error(403, "token required")
                 return self.register()
+        if method == "POST" and path == "/_lp/api/session-event":
+            if not self._token_ok():
+                return self._error(403, "token required")
+            return self.session_event()
         if method == "POST" and path == "/_lp/api/stop":
             if not self._token_ok():
                 return self._error(403, "token required")
@@ -270,6 +324,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.do_return(meta)
         if parts == ["wait"] and method == "GET":
             return self.do_wait(meta["id"])
+        if parts == ["thread"] and method == "GET":
+            return self._json(200, self.server.store.thread(meta["id"]))
         if parts == ["events"] and method == "GET":
             return self.do_events(meta["id"])
         if parts == ["tab"] and method == "POST":
@@ -283,19 +339,28 @@ class Handler(BaseHTTPRequestHandler):
     def do_return(self, meta: dict):
         body = self._body() or {}
         action = body.get("action")
-        if action not in ("return", "approve"):
-            return self._error(400, "action must be return or approve")
+        if action not in ("return", "approve", "unapprove"):
+            return self._error(400, "action must be return, approve or unapprove")
         srv, pid = self.server, meta["id"]
+        mtime = body.get("mtime") or srv.file_mtime(pid)  # the version the reader saw
         result = {
             "format": "local-page/v1", "page": meta["title"], "path": meta["path"], "url": srv.page_url(meta),
             "action": action, "note": str(body.get("note") or ""), "returned_at": now_iso(), "skipped_unread": 0,
             "payload": body.get("payload"), "db": srv.store.db_dump(pid),
+            "page_mtime": None if mtime is None else str(mtime),
         }
         rnd = srv.store.add_result(pid, result)
         with srv.cond:
             srv.cond.notify_all()
-        srv.hub.publish(pid, "state", srv.state(pid))
+        srv.publish_state(pid)
         return self._json(200, {"round": rnd})
+
+    def _client_gone(self) -> bool:
+        """The other end closed the connection (a waiting CLI was killed)."""
+        try:
+            return bool(select.select([self.connection], [], [], 0)[0]) and not self.connection.recv(1, socket.MSG_PEEK)
+        except (OSError, ValueError):
+            return True
 
     def do_wait(self, pid: str):
         q = self._query()
@@ -303,21 +368,35 @@ class Handler(BaseHTTPRequestHandler):
         timeout = min(max(float(q.get("timeout", "50")), 0.0), 55.0)
         srv, store = self.server, self.server.store
         deadline = time.time() + timeout
+        result, gone, over = None, False, ""
         with srv.cond:
             srv.waiters[pid] = srv.waiters.get(pid, 0) + 1
             try:
-                result = store.take_result(pid, after) if after < 0 else None
-                if result is None and after < 0:
-                    after = store.current_round(pid)  # every waiter from now on gets the next round
+                if after < 0:
+                    after = store.read(pid)  # what was not delivered yet, then every round from now on
                 while result is None:
-                    result = store.take_result(pid, after)
+                    # before taking a result: a dead CLI, or one whose Claude died, must not swallow it
+                    gone = self._client_gone()
+                    over = "" if gone else srv.wait_over(pid, q, store.current_round(pid) > after)
+                    result = None if gone or over else store.take_result(pid, after)
                     remaining = deadline - time.time()
-                    if result is not None or remaining <= 0:
+                    if gone or over or result is not None or remaining <= 0:
                         break
-                    srv.cond.wait(remaining)
+                    srv.cond.wait(min(remaining, 1.0))
             finally:
                 srv.waiters[pid] -= 1
-                srv.wait_ended[pid] = time.time()
+                # a CLI whose poll timed out asks again at once; one that got its answer, or died, does not
+                srv.wait_ended[pid] = 0 if gone or over or result is not None else time.time()
+        if gone:
+            self.close_connection = True
+            return None
+        if over:
+            return self._error(410, over)
+        if result is not None:
+            sid = (store.meta(pid) or {}).get("session")
+            if sid:
+                store.session_event(sid, "delivered", time.time())
+            srv.publish_state(pid)
         if result is None:
             # the round this wait covered, fixed under the lock: a return landing after it is the next poll's
             return self._send(204, headers={"X-Local-Page-Round": str(after)})
@@ -380,6 +459,7 @@ class Handler(BaseHTTPRequestHandler):
         page = dict(page)
         page["url"] = self.server.page_url(page)
         page["waiting"] = self.server.is_waiting(page["id"])
+        page["claude"] = self.server.claude(page["id"])["status"]
         page["tabs"] = self.server.tab_count(page["id"])
         return page
 
@@ -388,9 +468,29 @@ class Handler(BaseHTTPRequestHandler):
         p = Path(str(body.get("path") or "")).expanduser()
         if not body.get("path") or not p.is_file():
             return self._error(400, "no such file: %s" % body.get("path"))
-        meta = self.server.store.register(p, body.get("title") or None, bool(body.get("fresh")))
+        srv, reply = self.server, str(body.get("reply") or "").strip()
+        session = body.get("session") or {}
+        meta = srv.store.register(p, body.get("title") or None, bool(body.get("fresh")), session)
+        if session.get("id") and body.get("key"):  # one wait per page and session: two would both get the next return
+            with srv.cond:
+                srv.wait_key[(meta["id"], session["id"])] = body["key"]
+                srv.cond.notify_all()
+        if reply:
+            srv.store.add_reply(meta["id"], reply)
+        srv.publish_state(meta["id"])
         return self._json(200, {"id": meta["id"], "url": self.server.page_url(meta),
                                 "tabs": self.server.tab_count(meta["id"])})
+
+    def session_event(self):
+        """What a Claude Code hook reported (session-hook): the session's turn began or ended, or the session did."""
+        body = self._body() or {}
+        srv, sid = self.server, str(body.get("session") or "")
+        if srv.store.session_event(sid, str(body.get("event")), float(body.get("at") or 0), bool(body.get("busy")),
+                                   body.get("proc")):
+            for pid in srv.hub.pids():
+                if (srv.store.meta(pid) or {}).get("session") == sid:
+                    srv.publish_state(pid)
+        return self._send(204)
 
     def serve_page(self, pid: str, rest: str):
         meta = self.server.store.meta(pid)
@@ -445,7 +545,9 @@ class Handler(BaseHTTPRequestHandler):
         rows = []
         for p in self.server.store.pages():
             info = self.page_info(p)
-            state = "Claude is waiting" if info["waiting"] else (info["last_action"] or "new")
+            state = "approved" if info["approved"] else (info["last_action"] or "new")
+            if info["waiting"]:
+                state = "Claude is waiting" + (" (approved)" if info["approved"] else "")
             rows.append("<tr><td><a href=\"%s\">%s</a></td><td><code>%s</code></td><td>%s</td><td>%s</td></tr>" % (
                 html.escape(info["url"]), html.escape(info["title"]), html.escape(info["path"]),
                 html.escape(state), html.escape(info["last_returned_at"] or "")))

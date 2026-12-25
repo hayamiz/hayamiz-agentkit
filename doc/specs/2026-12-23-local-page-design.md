@@ -2,7 +2,8 @@
 
 Status: approved by the user on 2026-12-23 with the review answers below;
 implemented on branch `feat/local-page` (plan `doc/plans/2026-12-23-local-page.md`).
-Name: **local page**.
+Name: **local page**. The return bar, the approval and the display of Claude's
+state were redesigned in `doc/specs/2026-12-25-local-page-chat-design.md`.
 
 Real-setup check (2026-12-23, herdr-start-remote, the user's browser):
 - Round 1: `open` opened exactly one tab, on the page (no index tab); the URL

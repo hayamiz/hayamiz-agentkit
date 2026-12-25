@@ -1,6 +1,8 @@
 import json
 import os
 import socket
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -10,6 +12,7 @@ from unittest import mock
 
 from support import free_port, http, next_event, open_stream, start_server, stop_server
 
+from local_page import proc
 from local_page.inject import CLIENT_TAG
 from local_page.server import make_server, serve_daemon
 from local_page.store import Store
@@ -217,6 +220,172 @@ class ReturnWaitEvents(unittest.TestCase):
         for t in ts:
             t.join(10)
         self.assertEqual([(st, json.loads(b)["round"]) for st, _, b in out], [(200, 1), (200, 1)])
+
+    # ---- the conversation and Claude's state ----
+    def open_page(self, **kw):
+        st, _, body = http("POST", self.base + "/_lp/api/pages", dict({"path": str(self.page)}, **kw), self.auth)
+        self.assertEqual(st, 200, body)
+
+    def session(self, pid=None):
+        pid = pid or os.getpid()
+        return {"id": "s1", "pid": pid, "start": proc.start_time(pid), "cwd": "/w x"}
+
+    def hook(self, event, **kw):
+        body = dict({"session": "s1", "event": event, "at": time.time()}, **kw)
+        return http("POST", self.base + "/_lp/api/session-event", body, self.auth)[0]
+
+    def status(self):
+        return self.server.state(self.reg["id"])["claude"]["status"]
+
+    def in_wait(self, timeout=5):
+        out = []
+        t = threading.Thread(target=lambda: out.append(http("GET", self.wait + "?after=-1&timeout=%d" % timeout)))
+        t.start()
+        end = time.time() + 3
+        while not self.server.is_waiting(self.reg["id"]) and time.time() < end:
+            time.sleep(0.01)
+        return t, out
+
+    def test_claude_status(self):
+        self.assertEqual(self.status(), "unknown")  # opened by something that is not Claude Code
+        self.open_page(session=self.session())
+        q = self.stream()
+        t, out = self.in_wait()
+        self.assertEqual(self.status(), "waiting")
+        http("POST", self.ret, {"action": "return", "note": "q"})
+        t.join(5)
+        self.assertEqual(out[0][0], 200)
+        self.assertEqual(self.status(), "thinking")
+        ev = next_event(q, "state", where=lambda d: d["claude"]["status"] == "thinking")
+        self.assertLess(ev["claude"]["elapsed"], 3)
+        self.assertEqual(self.hook("Stop"), 204)
+        self.assertEqual(self.status(), "away")
+        self.assertIsNotNone(next_event(q, "state", where=lambda d: d["claude"]["status"] == "away"))
+        self.hook("UserPromptSubmit")
+        self.assertEqual(self.status(), "thinking")
+        self.hook("SessionEnd")
+        self.assertEqual(self.status(), "gone")
+        self.assertEqual(self.server.state(self.reg["id"])["claude"]["resume"], "cd '/w x' && claude --resume s1")
+
+    def test_waiting_again_at_once_is_shown(self):
+        # a return and the next wait between two looks of the watcher: the tab was told "thinking" in between
+        self.open_page(session=self.session())
+        q = self.stream()
+        t, _ = self.in_wait()
+        self.assertIsNotNone(next_event(q, "state", where=lambda d: d["claude"]["status"] == "waiting"))
+        http("POST", self.ret, {"action": "return"})
+        t.join(5)
+        t, _ = self.in_wait(3)
+        self.assertIsNotNone(next_event(q, "state", where=lambda d: d["claude"]["status"] == "thinking"))
+        self.assertIsNotNone(next_event(q, "state", where=lambda d: d["claude"]["status"] == "waiting"))
+        t.join(5)
+
+    def test_killed_session_is_gone(self):
+        p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        try:
+            self.open_page(session=self.session(p.pid))
+            q = self.stream()
+            self.assertEqual(self.status(), "thinking")
+        finally:
+            p.kill()
+            p.wait()
+        self.assertIsNotNone(next_event(q, "state", timeout=8, where=lambda d: d["claude"]["status"] == "gone"))
+
+    def test_thinking_without_hooks_expires(self):
+        # the plugin was updated while the session ran: its hooks are not loaded, so nothing ends the thinking
+        self.open_page(session=self.session())
+        self.assertEqual(self.status(), "thinking")
+        with mock.patch("local_page.server.HOOKLESS_THINKING", -1):
+            self.assertEqual(self.status(), "unknown")
+
+    def test_dead_waiter_is_dropped(self):
+        s = socket.create_connection(("127.0.0.1", self.server.port))
+        path = self.wait[len(self.base):] + "?after=-1&timeout=50"
+        s.sendall(("GET %s HTTP/1.1\r\nHost: localhost\r\n\r\n" % path).encode())
+        end = time.time() + 3
+        while not self.server.is_waiting(self.reg["id"]) and time.time() < end:
+            time.sleep(0.01)
+        self.assertTrue(self.server.is_waiting(self.reg["id"]))
+        s.close()  # the CLI was killed
+        end = time.time() + 4
+        while self.server.is_waiting(self.reg["id"]) and time.time() < end:
+            time.sleep(0.05)
+        self.assertFalse(self.server.is_waiting(self.reg["id"]))
+        http("POST", self.ret, {"action": "return", "note": "kept"})
+        time.sleep(0.2)
+        self.assertEqual(self.server.store.thread(self.reg["id"])["read"], 0)
+        self.assertEqual(json.loads(http("GET", self.wait + "?after=-1&timeout=1")[2])["note"], "kept")
+
+    def test_dead_claude_does_not_take_a_return(self):
+        # the CLI outlives a killed Claude, whose commands run in their own session
+        p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        out = []
+        try:
+            self.open_page(session=self.session(p.pid), key="k1")
+            q = self.wait + "?after=-1&timeout=20&session=s1&key=k1&pid=%d&start=%s" % (p.pid, proc.start_time(p.pid))
+            t = threading.Thread(target=lambda: out.append(http("GET", q, timeout=30)))
+            t.start()
+            while not self.server.is_waiting(self.reg["id"]):
+                time.sleep(0.01)
+            time.sleep(1.2)  # its being alive was just looked up
+        finally:
+            p.kill()
+            p.wait()
+        http("POST", self.ret, {"action": "return", "note": "kept"})
+        t.join(10)
+        self.assertEqual(out[0][0], 410)
+        self.assertEqual(self.server.store.thread(self.reg["id"])["read"], 0)
+        self.assertEqual(self.status(), "gone")
+
+    def test_newer_open_of_a_session_replaces_its_wait(self):
+        outs = {}
+
+        def wait(sid, key):
+            self.open_page(session=dict(self.session(), id=sid), key=key)
+            q = self.wait + "?after=-1&timeout=8&session=%s&key=%s" % (sid, key)
+            t = threading.Thread(target=lambda: outs.__setitem__(key, http("GET", q, timeout=20)))
+            t.start()
+            time.sleep(0.3)
+            return t
+        first, other, second = wait("s1", "k1"), wait("s2", "k2"), wait("s1", "k3")
+        first.join(3)
+        self.assertEqual(outs["k1"][0], 410)
+        http("POST", self.ret, {"action": "return", "note": "once"})
+        second.join(5)
+        other.join(5)
+        self.assertEqual((outs["k3"][0], outs["k2"][0]), (200, 200))  # another session's wait goes on
+
+    def test_reply_and_thread(self):
+        q = self.stream()
+        first = next_event(q, "state")
+        http("POST", self.ret, {"action": "return", "note": "why?"})
+        self.open_page(reply="answer: because")
+        self.assertIsNotNone(next_event(q, "state", where=lambda d: d["rev"].startswith("1.1.")))
+        self.assertEqual(first["rev"], "0.0.0")
+        st, _, body = http("GET", self.base + "/_lp/api/pages/" + self.reg["id"] + "/thread")
+        self.assertEqual(st, 200)
+        self.assertEqual([i.get("note") or i.get("text") for i in json.loads(body)["items"]], ["why?", "answer: because"])
+
+    def test_unapprove(self):
+        state = lambda: self.server.state(self.reg["id"])["approval"]  # noqa: E731
+        old = str(os.stat(str(self.page)).st_mtime_ns)
+        self.assertIsNone(state())
+        http("POST", self.ret, {"action": "approve", "note": "", "mtime": old})
+        self.assertEqual((state()["stale"], state()["delivered"]), (False, False))
+        os.utime(str(self.page), (1, 1))
+        self.assertTrue(state()["stale"])
+        http("POST", self.ret, {"action": "unapprove", "note": "wait"})
+        self.assertIsNone(state())
+        r = json.loads(http("GET", self.wait + "?after=-1&timeout=1")[2])
+        self.assertEqual(([m["action"] for m in r["messages"]], r["approved"]), (["approve", "unapprove"], False))
+
+    def test_session_event_needs_token(self):
+        self.assertEqual(http("POST", self.base + "/_lp/api/session-event", {"session": "s1", "event": "Stop", "at": 1})[0], 403)
+
+    def test_client_js_has_both_parts(self):
+        js = http("GET", self.base + "/_lp/client.js")[2].decode("utf-8")
+        self.assertIn("db stand-in", js)
+        self.assertIn("lp-return", js)
 
     def test_bad_action_400(self):
         self.assertEqual(http("POST", self.ret, {"action": "maybe"})[0], 400)

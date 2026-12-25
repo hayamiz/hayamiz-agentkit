@@ -1,7 +1,7 @@
 {
   "name": "local-page",
-  "description": "Local pages: serve throwaway review pages (decision sheets, reviews, reports to approve) from a local daemon and wait for the reader. Return to Claude / Approve in the page hands the answers and the page's db straight to the waiting session, crit-style, with no pasting. An alternative to claude.ai artifacts for pages that are not shared.",
-  "version": "0.1.2",
+  "description": "Local pages: serve throwaway review pages (decision sheets, reviews, reports to approve) from a local daemon and wait for the reader. Return to Claude / Approve in the page hands the answers and the page's db straight to the waiting session, crit-style, with no pasting; the page keeps the conversation with Claude, shows whether Claude is waiting or thinking, and an approval can be revoked. An alternative to claude.ai artifacts for pages that are not shared.",
+  "version": "0.2.0",
   "author": {
     "name": "Yuto Hayamizu"
   }

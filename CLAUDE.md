@@ -91,8 +91,9 @@ apm_modules/            APM install output (gitignored)
   into the project (provided by the `pptx-figkit` plugin).
 - `/local-page` — show the user a throwaway page (decision sheet, review) from a
   local daemon and wait in the background until they press Return to Claude or
-  Approve; the answers come back as JSON on stdout (provided by the
-  `local-page` plugin). Tests: `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest
+  Approve; the answers come back as JSON on stdout, and Claude replies in the
+  page's conversation with `open --reply` (provided by the `local-page` plugin).
+  Tests: `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest
   discover -s plugins/local-page/tests`.
 
 ## Tickets

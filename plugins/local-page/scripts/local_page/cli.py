@@ -4,6 +4,7 @@ import fcntl
 import http.client
 import json
 import os
+import secrets
 import shlex
 import shutil
 import subprocess
@@ -11,9 +12,9 @@ import sys
 import time
 from pathlib import Path
 from typing import Any, List, Optional, Tuple
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 
-from . import __version__
+from . import __version__, proc
 from .store import Store, default_root, page_id, read_json
 
 ENTRY = Path(__file__).resolve().parent.parent / "local-page"
@@ -153,16 +154,51 @@ def err(msg: str) -> None:
     sys.stderr.buffer.flush()
 
 
+def claude_process() -> Optional[dict]:
+    """The Claude Code process this command (or hook) belongs to, from the environment it sets."""
+    pid = os.environ.get("CLAUDE_PID") or ""
+    if not pid.isdigit():
+        return None
+    return {"pid": int(pid), "start": proc.start_time(int(pid)), "cwd": proc.cwd(int(pid)) or os.getcwd()}
+
+
+def claude_session() -> Optional[dict]:
+    sid = os.environ.get("CLAUDE_CODE_SESSION_ID")
+    return dict(claude_process() or {"cwd": os.getcwd()}, id=sid) if sid else None
+
+
+def read_reply(name: str) -> str:
+    data = sys.stdin.buffer.read() if name == "-" else Path(name).expanduser().read_bytes()
+    return data.decode("utf-8", "replace").strip()
+
+
 def cmd_open(args) -> int:
     path = Path(args.page).expanduser()
     if not path.is_file():
         err("local-page: no such file: %s" % args.page)
         return 2
+    reply = None
+    if args.reply:
+        try:
+            reply = read_reply(args.reply)
+        except OSError as e:
+            err("local-page: cannot read the reply: %s" % e)
+            return 2
+        if not reply:
+            err("local-page: the reply is empty: %s" % args.reply)
+            return 2
     root = default_root()
+    session = claude_session()
+    key, who = None, ""
+    if session:  # sent with every wait: a newer `open` of the session replaces it, and it ends when Claude is gone
+        key = secrets.token_hex(8)
+        who = "&" + urlencode({"session": session["id"], "key": key, "pid": session.get("pid") or "",
+                               "start": session.get("start") or ""})
     try:
         base = ensure_daemon(root)
         st, _, body = request("POST", base + "/_lp/api/pages",
-                              {"path": str(path.resolve()), "title": args.title, "fresh": args.fresh},
+                              {"path": str(path.resolve()), "title": args.title, "fresh": args.fresh,
+                               "session": session, "key": key, "reply": reply},
                               token=daemon_token(root))
     except (DaemonError, OSError) as e:
         err("local-page: %s" % e)
@@ -177,8 +213,8 @@ def cmd_open(args) -> int:
     after = -1
     while True:
         try:
-            st, headers, body = request("GET", "%s/_lp/api/pages/%s/wait?after=%d&timeout=%d"
-                                        % (base, reg["id"], after, WAIT_SECONDS), timeout=WAIT_SECONDS + 15)
+            st, headers, body = request("GET", "%s/_lp/api/pages/%s/wait?after=%d&timeout=%d%s"
+                                        % (base, reg["id"], after, WAIT_SECONDS, who), timeout=WAIT_SECONDS + 15)
         except OSError:
             time.sleep(0.2)
             try:
@@ -194,6 +230,9 @@ def cmd_open(args) -> int:
             if after < 0:
                 after = int(headers.get("x-local-page-round", "0"))
             continue
+        if st == 410:
+            err("local-page: this wait ended: %s" % json.loads(body)["error"])
+            return 4
         err("local-page: unexpected answer %d: %s" % (st, body.decode("utf-8", "replace")))
         return 3
 
@@ -203,6 +242,47 @@ def cmd_result(args) -> int:
     if result is None:
         return 1
     emit(result)
+    return 0
+
+
+def cmd_status(args) -> int:
+    path = Path(args.page).expanduser()
+    store, pid = Store(default_root()), page_id(path)
+    if store.meta(pid) is None:
+        return 1
+    try:
+        mtime = str(os.stat(str(path)).st_mtime_ns)
+    except OSError:
+        mtime = None
+    ok = store.approval(pid, mtime)
+    emit({"approved": ok is not None, "approved_at": ok and ok["at"], "changed_since": bool(ok and ok["stale"]),
+          "unanswered": store.unanswered(pid)})
+    return 0
+
+
+def cmd_hook(args) -> int:
+    """Pass a Claude Code hook event on to the daemon. Never fails: a hook error would show up in the session."""
+    try:  # hooks run asynchronously: the daemon orders them by the time session-hook started
+        at = float(args.at)
+    except (TypeError, ValueError):  # `date` without %N (macOS)
+        at = time.time()
+    try:
+        data = json.loads(sys.stdin.buffer.read().decode("utf-8", "replace") or "{}")
+        if args.event == "SessionStart" and data.get("source") == "compact":
+            return 0  # in the middle of a turn
+        # a turn that ended while a subagent works goes on when it reports back; shell commands and monitors may never end
+        busy = any(t.get("status") == "running" and t.get("type") in ("subagent", "workflow")
+                   for t in data.get("background_tasks") or [])
+        event = {"session": data.get("session_id") or os.environ.get("CLAUDE_CODE_SESSION_ID"), "event": args.event,
+                 "at": at, "busy": busy, "proc": claude_process()}
+        root = default_root()
+        base = running_daemon(root)
+        if base:
+            request("POST", base + "/_lp/api/session-event", event, token=daemon_token(root))
+        else:
+            Store(root).session_event(event["session"], args.event, at, busy, event["proc"])
+    except Exception as e:
+        err("local-page hook: %s" % e)
     return 0
 
 
@@ -222,7 +302,9 @@ def cmd_list(args) -> int:
     else:
         print("daemon: %s" % base)
     for p in pages:
-        state = "waiting" if p.get("waiting") else (p.get("last_action") or "new")
+        state = "approved" if p["approved"] else (p.get("last_action") or "new")
+        if p.get("waiting"):
+            state = "waiting" + (" (approved)" if p["approved"] else "")
         line = "%-8s round %d  unread %d  tabs %s  %s\n  %s" % (
             state, p["round"], p["unread"], p.get("tabs", "-"), p["title"], p["path"])
         if p.get("url"):
@@ -264,18 +346,26 @@ def main(argv: List[str]) -> int:
     p.add_argument("page")
     p.add_argument("--title")
     p.add_argument("--no-open", action="store_true", help="do not open a browser")
-    p.add_argument("--fresh", action="store_true", help="clear the page's db and results first")
+    p.add_argument("--fresh", action="store_true", help="clear the page's db, results and conversation first")
+    p.add_argument("--reply", metavar="FILE", help="Claude's reply to show in the page's conversation (- for stdin)")
     p = sub.add_parser("result", help="print the last result without waiting (exit 1 if none)")
+    p.add_argument("page")
+    p = sub.add_parser("status", help="print whether the page is approved, as JSON (exit 1 if never opened)")
     p.add_argument("page")
     sub.add_parser("list", help="pages, states, waiting sessions")
     sub.add_parser("stop", help="stop the daemon")
     sub.add_parser("_serve")
+    p = sub.add_parser("_hook")
+    p.add_argument("event")
+    p.add_argument("at", nargs="?")
     args = ap.parse_args(argv)
     if args.cmd == "_serve":
         return cmd_serve(args)
+    if args.cmd == "_hook":
+        return cmd_hook(args)
     try:
         parse_ports(os.environ.get("LOCAL_PAGE_PORT"))
     except ValueError:
         err("local-page: bad LOCAL_PAGE_PORT: %s" % os.environ.get("LOCAL_PAGE_PORT"))
         return 2
-    return {"open": cmd_open, "result": cmd_result, "list": cmd_list, "stop": cmd_stop}[args.cmd](args)
+    return {"open": cmd_open, "result": cmd_result, "status": cmd_status, "list": cmd_list, "stop": cmd_stop}[args.cmd](args)
